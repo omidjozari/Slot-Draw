@@ -1,0 +1,184 @@
+"""Static checks of Slot Draw (SlotDraw/): an indicator with drawing tools and alerts that has no trading code at all.
+Run: python tests/test_slot_draw.py   (or pytest)"""
+import pathlib
+import re
+import sys
+
+TOOL = pathlib.Path(__file__).resolve().parent.parent / "MQL5" / "Indicators" / "SlotDraw"
+TRADE = ["OrderSend", "OrderSendAsync", "CTrade", "Trade.mqh", "PositionClose", "PositionModify", "OrderModify", "OrderDelete",
+         "TRADE_ACTION", "MqlTradeRequest", "OrderCheck"]
+
+
+def _src(name):
+    return (TOOL / name).read_text(encoding="utf-8")
+
+
+def test_no_trading_code():
+    files = list(TOOL.glob("*.mq5")) + list(TOOL.glob("*.mqh"))
+    assert len(files) >= 3, files
+    for f in files:
+        src = f.read_text(encoding="utf-8")
+        for w in TRADE:
+            assert re.search(r"\b" + re.escape(w) + r"\b", src) is None, f"{f.name}: {w}"
+
+
+def test_is_an_indicator_and_restores_the_chart():
+    main = _src("SlotDraw.mq5")
+    assert "#property indicator_chart_window" in main and "MessageBox(" not in main      # indicators cannot open dialogs
+    deinit = main[main.index("void OnDeinit("):main.index("int OnCalculate(")]
+    for w in ("CHART_MOUSE_SCROLL, true", "ObjectsDeleteAll(0, SD)"):
+        assert w in deinit, w
+    assert "CHART_EVENT_MOUSE_MOVE, false" not in deinit and "CHART_EVENT_MOUSE_WHEEL, false" not in deinit
+
+
+def test_no_link_to_the_risk_panel():
+    # 1.31: Slot Draw is on its own: no names, settings or flags of the Slot Risk Manager, no Enter key (the panel's too)
+    files = list(TOOL.glob("*.mq5")) + list(TOOL.glob("*.mqh"))
+    for f in files:
+        src = f.read_text(encoding="utf-8")
+        words = ('"RM_', "RM_S_", "RM_UI_PANEL", "RM_Lang", "SD_SEND", "SD_BUSY", "CHART_QUICK_NAVIGATION", "Slot Risk Manager")
+        if f.name == "SD_Lang.mqh":                                                    # phrase text only (shared Persian sentences)
+            words = ("RM_S_", "RM_UI_PANEL", "SD_SEND", "SD_BUSY", "CHART_QUICK_NAVIGATION", "GlobalVariable")
+        for w in words:
+            assert w not in src, f"{f.name}: {w}"
+    main = _src("SlotDraw.mq5")
+    assert "k == 13" not in main
+    move = main[main.index("if(id == CHARTEVENT_MOUSE_MOVE)"):main.index("if(id == CHARTEVENT_MOUSE_WHEEL)")]
+    assert "ForeignAt(mx, my)" in move and "g_fpress" in move                             # other programs' lines and panels keep the mouse
+
+
+def test_alerts_one_chart_and_rate():
+    main = _src("SlotDraw.mq5")
+    run = main[main.index("void AlertsRun()"):main.index("// ---------------- events")]
+    assert "AlertOwner()" in run and "TimeCurrent() - d.fired < 60" in run               # no duplicates, at most once a minute
+    assert "d.armed = false" in main[main.index("void Fire("):main.index("void AlertsRun()")]
+
+
+def test_clean_edges_no_dark_rim():
+    # 1.10: CCanvas makes soft edges opaque and black on a see-through layer (a dark rim); every stroke and text goes through CSurf
+    main, gfx = _src("SlotDraw.mq5"), _src("SD_Gfx.mqh")
+    for w in (".LineThick(", ".LineAA(", ".TextOut(", ".FillCircle(", ".FillRectangle(", ".CircleAA(", ".FillPolygon(", ".PixelSet("):
+        assert w not in main, w
+    assert "class CSurf : public CCanvas" in gfx and "void              Mix(" in gfx
+    assert "COLOR_FORMAT_XRGB_NOALPHA" in gfx                                            # text: coverage mask, then blended
+
+
+def test_toolbar_moves_turns_and_reorders():
+    main = _src("SlotDraw.mq5")
+    for w in ('"SD_TBX"', '"SD_VERT"', '"SD_BS"', "void MoveItem(", "int InsertAt(", 'g_zdown == "GRIP"', 'g_zdown == "CHEAD"'):
+        assert w in main, w
+    assert '"EYE"' in main and 'id == "EYE"' in main                                     # hide / show is an eye
+
+
+def test_styles_kept_for_all_symbols_and_templates():
+    main, core = _src("SlotDraw.mq5"), _src("SD_Core.mqh")
+    assert '"SlotDraw\\\\settings.txt"' in main and '"tpl:"' in main and '"def:"' in main
+    assert "string DStyle(CDraw *d)" in core and "void DStyleApply(" in core
+    save = main[main.index("void SaveFile()"):main.index("void LoadFile()")]
+    assert "#def" not in save                                                             # 1.00 kept styles per symbol
+
+
+def test_gann_box_and_rectangle_options():
+    core, main = _src("SD_Core.mqh"), _src("SlotDraw.mq5")
+    for w in ("int GLevels(", "gmask", "bool     mid;", "color    dclr;"):
+        assert w in core, w
+    for w in ('"GLP"', '"GLT"', '"GCOL"', '"MID"', '"POC"', '"VAV"', '"DCL"'):
+        assert w in main, w
+
+
+def test_short_words_in_its_own_table():
+    # "Off", "Up", "Top" ... are in Slot Draw's own Persian table
+    sd = _src("SD_Lang.mqh")
+    for w in ('"Off"', '"Up"', '"Top"', '"Bottom"', '"Reset"', '"Glass"'):
+        assert w in sd, w
+
+
+def test_new_tools_and_groups():
+    core, main = _src("SD_Core.mqh"), _src("SlotDraw.mq5")
+    for w in ("T_FIB", "T_FIBX", "T_CHAN", "T_LONG", "T_SHORT", "T_AVWAP", "bool VwCompute(", "int TfBucket()", "bool Visible("):
+        assert w in core, w
+    for w in ("int GrTools(", "void Flyout()", "void SvpBuild()", "int ListBody(", "int Picker(", "void BandSelect(", "int TfChips("):
+        assert w in main, w
+
+
+def test_area_drawings_hold_only_at_their_edges():
+    main = _src("SlotDraw.mq5")
+    hit = main[main.index("int HitTest("):main.index("// ---------------- tools and their groups")]
+    assert "inside_ok = IsTarget(i)" in hit and "NearRect(" in hit                       # inside a box only once it is selected
+
+
+def test_hotkeys_are_shift_letters_and_chart_is_restored():
+    main = _src("SlotDraw.mq5")
+    keys = main[main.index("if(id == CHARTEVENT_KEYDOWN)"):]
+    assert "shift && !ctrl && HotTool(k) > 0" in keys and "ctrl && k == 'C'" in keys and "ctrl && k == 'V'" in keys
+    assert "Shift+Q" in main
+
+
+def test_other_charts_reload_after_a_save():
+    main = _src("SlotDraw.mq5")
+    save = main[main.index("void SaveFile()"):main.index("void LoadFile()")]
+    assert "RevKey(_Symbol)" in save
+    assert "rv != g_rev && !g_save" in main[main.index("void OnTimer()"):]
+
+
+def test_chart_navigation_and_restore():
+    main = _src("SlotDraw.mq5")
+    for w in ("void ResetChart()", "void GoNow()", "void PanMove(", "void WheelZoom(", "void PriceZoom(", "void NavButtons()",
+              "if(id == CHARTEVENT_MOUSE_WHEEL)", "k == 'Q'"):
+        assert w in main, w
+    reset = main[main.index("void ResetChart()"):main.index("string OrigKey(")]
+    assert "CHART_SCALEFIX, false" in reset and "CHART_AUTOSCROLL, true" in main[main.index("void GoNow()"):]
+    init = main[main.index("int OnInit()"):main.index("void OnDeinit(")]
+    assert 'g_nav = GV("SD_FREE2", 1) != 0' in init and 'g_halo = GV("SD_HALO", 0) != 0' in init
+    assert '"SD_V131_"' in init and "OrigRestore();" in init                              # once: the chart as before 1.30
+    guard = main[main.index("void ScrollGuard("):main.index("// ---------------- copy, paste")]
+    assert "off ? 0 : 1" in guard and "g_scroll_orig" not in guard
+
+
+def test_moving_goes_by_candles_and_box_handles():
+    # 1.32: a moved drawing keeps its place among the candles (no stretch or flip over gaps), no magnet on the whole drawing
+    main = _src("SlotDraw.mq5")
+    drag = main[main.index("void Drag(const int mx"):main.index("// Shift + drag on the chart")]
+    assert "IdxTime(g_sb[o + i] - db)" in drag and "pr - g_p0raw" in drag and "(long)t - (long)g_t0" not in drag
+    assert "int nh = d.type == T_BOX ? 6 : 4;" in main and "else if(g_dh == 4) d.t[0] = t;" in main
+    assert "CHART_BEGIN" not in main                                                       # relative moves only
+    assert "double glow = !g_halo ? 0.0" in main and "g_front.m_crisp = !g_halo;" in main
+    assert "bool              m_crisp;" in _src("SD_Gfx.mqh")
+
+
+def test_ray_ruler_touch_history():
+    core, main = _src("SD_Core.mqh"), _src("SlotDraw.mq5")
+    for w in ("#define T_RAY", "#define T_RULER", "#define AL_TOUCH", "bool     pin;"):
+        assert w in core, w
+    for w in ("bool DropRulers()", "double TouchTol()", "void HistAdd(", "int HistBody(", '"SlotDraw\\\\alert_history.txt"'):
+        assert w in main, w
+    save = main[main.index("void SaveFile()"):main.index("void LoadFile()")]
+    assert "g_d[i].type != T_RULER || g_d[i].pin" in save                                    # a passing ruler is not kept
+    fire = main[main.index("void Fire(CDraw *d"):main.index("double TouchTol()")]
+    assert "Notify(" in fire and "d.armed = false" in fire
+    note = main[main.index("void Notify("):main.index("void Fire(CDraw *d")]
+    assert "SendNotification(" in note and "HistAdd(" in note                                # every alert: phone and history
+
+
+def test_auto_levels_sessions_gaps():
+    main = _src("SlotDraw.mq5")
+    for w in ("void LevelsBuild()", "void SesBoxBuild()", "void FvgBuild()", "void NewsBuild()", "void SpBuild()", "void SessionPanel()",
+              "int AutoBody(", "CalendarValueHistory(", '"MKT"'):
+        assert w in main, w
+    run = main[main.index("void AlertsRun()"):main.index("// ---------------- events")]
+    assert "g_lv_fired" in run                                                               # a level alert once per day
+    for w in ("OrderSend", "CTrade", "TRADE_ACTION"):
+        assert w not in main
+
+
+if __name__ == "__main__":
+    fails = 0
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print("ok  ", name)
+            except AssertionError as ex:
+                fails += 1
+                print("FAIL", name, ex)
+    sys.exit(1 if fails else 0)
