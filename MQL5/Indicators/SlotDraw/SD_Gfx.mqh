@@ -5,6 +5,7 @@
 //| around every line, box and text. CSurf blends each pixel over     |
 //| what the layer already holds (straight alpha), so edges stay      |
 //| clean on a dark or a light chart. Pure pixels: no orders.         |
+//| 1.60: text a little fuller (gamma) and text turned along a line.  |
 //+------------------------------------------------------------------+
 #include <Canvas\Canvas.mqh>
 
@@ -20,9 +21,23 @@ class CSurf : public CCanvas
   {
 public:
    bool              m_crisp;                     // lines and text without soft edges (like MetaTrader's own objects)
-                     CSurf(void) { m_crisp = false; }
+                     CSurf(void)
+     {
+      m_crisp = false;
+      for(int i = 0; i < 256; i++)
+         m_gam[i] = MathPow(i / 255.0, 0.8);               // thin strokes of light text on a dark chart stay solid
+     }
 protected:
    uint              m_mask[];                    // coverage of a text, drawn white on black
+   double            m_gam[256];
+
+   double            MaskAt(const int i, const int j, const int bw, const int bh)
+     {
+      if(i < 0 || j < 0 || i >= bw || j >= bh)
+         return 0;
+      uint m = m_mask[j * bw + i];
+      return MathMax(MathMax((m >> 16) & 0xFF, (m >> 8) & 0xFF), m & 0xFF) / 255.0;
+     }
 
    void              Rgb(const color c, uint &r, uint &g, uint &b)
      {
@@ -407,9 +422,61 @@ public:
             if(m_crisp)
                v = v >= 128 ? 255 : 0;
             if(v > 0)
-               Mix(ox - 2 + i, py, r, g, b, v / 255.0 * alpha);
+               Mix(ox - 2 + i, py, r, g, b, m_gam[v] * alpha);
            }
         }
+      return (int)tw;
+     }
+
+   // a text turned by ang (radians, clockwise on the screen) around its anchor (x, y): AX_ / AY_ of the text's own box
+   int               WriteRot(const double x, const double y, const string s, const color c, const string font, const int size,
+                              const int weight, const double ang, const int anchor, const double alpha = 1.0)
+     {
+      if(MathAbs(ang) < 0.002)
+         return Write((int)MathRound(x), (int)MathRound(y), s, c, font, size, weight, anchor, alpha);
+      if(s == "" || alpha <= 0)
+         return 0;
+      ::TextSetFont(font, -size * 10, weight);
+      uint tw = 0, th = 0;
+      ::TextGetSize(s, tw, th);
+      if(tw == 0 || th == 0)
+         return 0;
+      int bw = (int)tw + 4, bh = (int)th + 2, n = bw * bh;
+      if(ArraySize(m_mask) < n)
+         ArrayResize(m_mask, n);
+      for(int i = 0; i < n; i++)
+         m_mask[i] = 0xFF000000;
+      ::TextOut(s, 2, 1, TA_LEFT | TA_TOP, m_mask, (uint)bw, (uint)bh, 0xFFFFFFFF, COLOR_FORMAT_XRGB_NOALPHA);
+      int hz = anchor & 3, vt = anchor & 12;
+      double ax = hz == AX_C ? tw / 2.0 : (hz == AX_R ? (double)tw : 0), ay = vt == AY_M ? th / 2.0 : (vt == AY_B ? (double)th : 0);
+      double cs = MathCos(ang), sn = MathSin(ang);
+      double uu[4], vv[4];
+      uu[0] = -ax; uu[1] = tw - ax; uu[2] = tw - ax; uu[3] = -ax;
+      vv[0] = -ay; vv[1] = -ay; vv[2] = th - ay; vv[3] = th - ay;
+      double x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+      for(int i = 0; i < 4; i++)
+        {
+         double px = x + uu[i] * cs - vv[i] * sn, py = y + uu[i] * sn + vv[i] * cs;
+         x0 = MathMin(x0, px); x1 = MathMax(x1, px); y0 = MathMin(y0, py); y1 = MathMax(y1, py);
+        }
+      uint r, g, b;
+      Rgb(c, r, g, b);
+      int X0 = MathMax(0, (int)MathFloor(x0) - 2), X1 = MathMin(m_width - 1, (int)MathCeil(x1) + 2);
+      int Y0 = MathMax(0, (int)MathFloor(y0) - 2), Y1 = MathMin(m_height - 1, (int)MathCeil(y1) + 2);
+      for(int py = Y0; py <= Y1; py++)
+         for(int px = X0; px <= X1; px++)
+           {
+            double dx = px - x, dy = py - y;
+            double fi = dx * cs + dy * sn + ax + 2, fj = -dx * sn + dy * cs + ay + 1;   // the place in the text's mask
+            int i0 = (int)MathFloor(fi), j0 = (int)MathFloor(fj);
+            if(i0 < -1 || j0 < -1 || i0 >= bw || j0 >= bh)
+               continue;
+            double fx = fi - i0, fy = fj - j0;
+            double cv = MaskAt(i0, j0, bw, bh) * (1 - fx) * (1 - fy) + MaskAt(i0 + 1, j0, bw, bh) * fx * (1 - fy) +
+                        MaskAt(i0, j0 + 1, bw, bh) * (1 - fx) * fy + MaskAt(i0 + 1, j0 + 1, bw, bh) * fx * fy;
+            if(cv > 0.004)
+               Mix(px, py, r, g, b, m_gam[(int)MathMin(255.0, cv * 255.0 + 0.5)] * alpha);
+           }
       return (int)tw;
      }
   };

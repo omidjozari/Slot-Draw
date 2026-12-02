@@ -32,12 +32,13 @@ Tools come in groups like TradingView: a group button shows the tool used last, 
 | Position | long, short (R:R, risk and lot) |
 | Volume | fixed range volume profile, anchored VWAP, session volume profile |
 
-Other buttons: cursor, **Auto** (levels, sessions, gaps), magnet, alerts, drawings list, undo, hide / show (eye), delete all,
-reset chart, inverted chart, settings (gear).
+Other buttons: cursor, **Auto** (levels, sessions, gaps, market hours), magnet, alerts, drawings list, undo, hide / show (eye),
+delete all, reset chart, inverted chart, settings (gear).
 
 **Hotkeys (Shift + letter):** T trend · H horizontal · Y ray · V vertical · P path · C channel · M ruler · F Fibonacci ·
 E Fib extension · G Gann · R rectangle · X text · B brush · L long · S short · U volume profile · W VWAP.
-Ctrl+C / Ctrl+V copy and paste (any chart, any symbol) · Ctrl+A select all · Ctrl+Z undo · Delete · Esc · Shift+Q reset chart · Shift+I inverted chart.
+Shift+1…9 template 1–9 · Ctrl+C / Ctrl+V copy and paste (any chart, any symbol) · Ctrl+A select all · Ctrl+Z undo · Delete ·
+Esc · Shift+Q reset chart · Shift+I inverted chart.
 
 ## Drawing
 
@@ -49,10 +50,55 @@ Ctrl+C / Ctrl+V copy and paste (any chart, any symbol) · Ctrl+A select all · C
 - Boxes, Fibonacci, Gann, channels, positions and profiles are picked up at their **edges** (inside too once selected),
   so clicks inside a box still reach the chart and other programs.
 - **Several at once:** Shift + click adds or removes a drawing, Shift + drag selects an area, Ctrl+A selects all.
-- **Settings card** (drag its title to move it), three tabs: *Style* · *Label & alert* · *More*
-  (timeframes it shows on, templates, copy to another symbol). Colours: 10 swatches and a picker for any colour.
-- The last style you choose for a tool is the style of its next drawing (all symbols). Up to 8 **templates** per tool.
+- Selecting a drawing shows the **quick bar** above it. The **settings card** opens from the quick bar's gear (Esc closes it;
+  drag its title to move it), three tabs: *Style* · *Label & alert* · *More* (timeframes it shows on, templates,
+  copy to another symbol). Colours: 10 swatches and a picker for any colour.
+- The last style you choose for a tool is the style of its next drawing (all symbols). **Named templates** like TradingView,
+  up to 50 per tool (below).
 - **Drawings list:** every drawing of the symbol, with show / hide, lock, delete; a click selects it and goes to it.
+
+## Quick bar, labels and templates
+
+- **Quick bar** above the selected drawing: template · line colour · fill · text colour · width · line style · alert · lock ·
+  delete · gear (settings card). Drag its dots to move it (it stays there for every drawing); double-click the dots to put it
+  back above the drawing.
+- **Labels** (trend, horizontal, ray, vertical, channel, rectangle): left / centre / right and above / on / below the line
+  (rectangle and vertical line: top / middle / bottom); a text colour apart from the line colour, size 8–18, bold;
+  the price in the label (optional); text along a sloped line.
+- **Named templates:** the grid button in the card's header or on the quick bar → *Save template as…*, *Apply default*, and an
+  A–Z list (click = apply, × = delete). A template keeps the style and the label, not the points or the alert. Up to 50 per tool;
+  the first 9 show under each tool in its group list. **Shift+1…9** applies template 1–9.
+  Export / import: `MQL5\Files\SlotDraw\templates.txt` (to take them to another computer).
+- Lines and text always have smooth edges; *Halo* (gear) only switches the glow of the hovered or selected drawing.
+
+## Candle countdown
+
+- Time left until the current candle closes, next to the price like TradingView: `02:41`, `1:02:41` (H1 and up),
+  `3d 05:12` (daily and up), updated every second.
+- Normal chart: a tag at the Bid height on the right edge, next to MetaTrader's price label (an indicator cannot draw on
+  MetaTrader's own price scale). Inverted chart: on Slot Draw's own price scale.
+- Bid line colour; it follows the server clock and is hidden outside the symbol's trading hours. While the market is closed
+  it turns grey and counts down to the open.
+- On / off: gear → *Candle countdown* (on by default).
+
+## Market hours in your time zone
+
+- Auto card (the MKT toolbar button) → **Market** tab.
+- **Time zone:** server time (default), this computer, UTC, Tehran, Kabul, Dubai, Istanbul, London, Berlin · Paris, New York,
+  Chicago, Los Angeles, Tokyo, Sydney, India, Hong Kong · Singapore. US, European and Australian daylight saving is worked out
+  for you. The session panel, the alerts and the lines' labels use this zone; the chart's time axis stays in server time
+  (MetaTrader does not let an indicator change it).
+- **Market hours** at the top of the session panel: whether this symbol's market is open and the time until it closes or opens
+  (from the broker's trading hours, daily breaks and weekends included), today's trading hours, **holidays** today and tomorrow
+  from the MetaTrader calendar, and the **exchanges** Sydney, Tokyo, London and New York with their official hours and their own
+  daylight saving (London and New York ticked by default; the Tokyo lunch break is not shown).
+- **Lines on the chart** (optional): a faint vertical line when each ticked exchange opens and closes, labelled in your time;
+  the last 10 days, on H1 and below.
+- **Alerts:** 15 / 30 / 60 minutes before this symbol's market closes, and 5 / 15 / 30 minutes before a ticked exchange opens
+  (once, even with several charts).
+- Limits: early closes on holidays are not in the calendar (a warning only). Server time is converted with the server's current
+  offset from UTC, so the Windows clock and time zone must be right; close to the server's daylight-saving change, days on the
+  other side of it may be one hour off.
 
 ## Tools in detail
 
@@ -97,11 +143,17 @@ Ctrl+C / Ctrl+V copy and paste (any chart, any symbol) · Ctrl+A select all · C
 - Slot Draw draws the candles (or bars, or line), the grid, the bid / ask lines and its own price scale upside down.
   A candle that falls on the inverted chart takes the falling colours, so it reads like any other chart.
   Slot Draw's drawings and auto levels are inverted with it.
-- **View only:** no drawing, moving, deleting, pasting or undo while it is on. Moving and zooming the chart still work.
+- **Every tool works on it:** drawing, selecting, moving, handles, copy / paste, delete, undo, templates and hotkeys.
+  The magnet snaps to the inverted highs and lows. Drawings keep their real prices, so they sit right when you go back.
 - Back: the same button, **Shift+I**, **Esc**, or a click on the "Inverted chart" badge at the top. The chart's own settings
   (candle colours, price scale, grid, price lines, trade levels) come back exactly; removing the indicator puts them back too.
-- **Other programs' lines** (an Expert Advisor's, for example) stay at their real prices and are not inverted; the badge says so.
-  MetaTrader's own trade levels are hidden while inverted. The chart stays inverted when you change the timeframe or symbol.
+- **Other programs' objects** (an Expert Advisor's horizontal and trend lines, rectangles, triangles, text, arrows) are hidden
+  and Slot Draw draws them inverted, **view only**: go back to the normal chart to move them. Slot Draw only changes their
+  *show on timeframes* setting, never their price, time, colour or text; they come back as they were when you go back, remove
+  the indicator, or even after MetaTrader closes suddenly (the next time Slot Draw starts). This symbol's positions and pending
+  orders are drawn inverted too, view only.
+- Indicators on the price chart (a moving average, for example) cannot be inverted; the badge says so.
+  The chart stays inverted when you change the timeframe or symbol.
 
 ## Inputs
 
@@ -117,8 +169,10 @@ Ctrl+C / Ctrl+V copy and paste (any chart, any symbol) · Ctrl+A select all · C
 ## Files (in `MQL5\Files`)
 
 - `SlotDraw\<symbol>.txt` — the drawings of a symbol (they show on every timeframe you choose).
-- `SlotDraw\settings.txt` — tool styles, templates, toolbar, auto settings.
+- `SlotDraw\settings.txt` — tool styles, templates, toolbar, auto and market settings.
+- `SlotDraw\templates.txt` — templates you export (to import on another computer).
 - `SlotDraw\alert_history.txt` — the alert history.
+- `SlotDraw\inv_hidden.txt` — other programs' objects hidden while a chart is inverted (put back automatically).
 - `SlotDraw_<symbol>.png` — a picture of the chart after each change (for support).
 
 ## Source

@@ -48,10 +48,25 @@
 //| 1.50 inverted chart (Shift+I): the price scale upside down, its   |
 //|      own candles and price scale, view only; the chart's own      |
 //|      settings come back when it ends.                             |
+//| 1.60 smooth lines and text (the halo switch is only the glow);    |
+//|      label place, text colour / size / bold, price, along a line; |
+//|      named templates (menu like TradingView, export / import, in  |
+//|      the tool lists, Shift+1..9); a quick bar over the drawing.   |
+//| 1.70 the inverted chart takes drawing and editing too; trade      |
+//|      levels and other programs' lines, boxes and texts upside     |
+//|      down there (hidden meanwhile, put back after); the quick     |
+//|      bar moves by its grip; the card opens from the gear.         |
+//| 1.71 a candle countdown next to the price, like TradingView       |
+//|      (on / off in the toolbar settings).                          |
+//| 1.80 market hours: the symbol's trading hours (open / closed,     |
+//|      when it changes), the main exchanges' official hours with    |
+//|      their own daylight saving, holidays, alerts before close /   |
+//|      open, lines on the chart; the session panel in a time zone   |
+//|      the user picks (Auto card, Market tab).                      |
 //+------------------------------------------------------------------+
 #property copyright "Copyright 2026, OmidBibak (MIT licence)"
 #property link      "https://github.com/omidjozari/Slot-Draw"
-#property version   "1.50"
+#property version   "1.80"
 #property description "Slot Draw: TradingView-style drawing tools, Fibonacci, position tool, VWAP, session profile, templates and alerts. No trading code."
 #property indicator_chart_window
 #property indicator_buffers 0
@@ -87,6 +102,7 @@ input string  InpNewYork  = "16:30-21:00";   // Session profile: New York (serve
 #define LPAGE 9                           // rows per page of the drawings list
 
 CSurf   g_back, g_front, g_ui;
+CSurf   g_cdc;                            // 1.71: the candle countdown, a small layer of its own under the toolbar
 bool    g_ok = false;
 int     g_w = 0, g_h = 0;
 
@@ -138,7 +154,7 @@ bool    g_sb_on = true, g_sb_ext = false;
 bool    g_sb_s[3] = {true, true, true};
 int     g_sb_days = 1;
 bool    g_sp_on = true, g_sp_fold = false, g_sp_na = false;
-bool    g_sp_sec[3] = {true, true, true};       // the panel's sections open
+bool    g_sp_sec[4] = {true, true, true, true}; // the panel's sections open (3: market hours, 1.80)
 int     g_spx = -1, g_spy = -1;                 // the panel's place (-1: bottom left)
 int     g_sprx = 0, g_spry = 0, g_sprw = 0, g_sprh = 0;
 bool    g_fv_on = false, g_fv_keep = false;
@@ -190,10 +206,52 @@ bool    g_wheelzoom = true;               // the wheel zooms (else it scrolls)
 int     g_rspace = 20;                    // empty space after the last candle, % of the chart
 bool    g_pan = false, g_pan_v = false;   // dragging the chart; up / down too (manual price scale)
 // inverted chart (1.50): Slot Draw hides MetaTrader's candles, price scale, grid and price lines and draws them upside down.
-// View only: no drawing, moving or deleting while it is on. The chart's own settings are kept in SD_I_<chart>_<k>.
+// The chart's own settings are kept in SD_I_<chart>_<k>. 1.70: drawing and editing work on it too.
+// 1.60: menus (templates, colours, width, style), the quick bar over the selected drawing, templates by name
+#define TPL_MAX 50                        // templates per tool
+string  g_menu = "";                      // "TPL" templates, "QCLR" / "QFIL" / "QTXC" colours, "QW" width, "QST" line style
+string  g_mby = "";                       // the button that opened it
+int     g_mnx = 0, g_mny = 0, g_mnb = 0;  // under that button (left, top), or above it (its top)
+int     g_mrx = 0, g_mry = 0, g_mrw = 0, g_mrh = 0;   // the menu this frame
+int     g_mscroll = 0;                    // templates menu: the first row shown
+bool    g_tsave = false;                  // templates menu: the name field is open
+bool    g_mkeep = false;                  // the menu stays open after this click
+int     g_tpend = -1;                     // a template for the next drawing (tool lists, Shift+1..9)
+CDraw  *g_card_for = NULL;                // 1.70: the card is open for this drawing (closed by default: the quick bar's gear)
+// 1.70: other programs' price objects on the inverted chart: hidden while it is on (their OBJPROP_TIMEFRAMES kept here and in
+// MQL5/Files/SlotDraw/inv_hidden.txt, put back when it ends) and drawn upside down by Slot Draw
+string  g_mh_nm[];
+long    g_mh_tf[];
+int     g_qbx = -1, g_qby = -1;           // 1.70: the quick bar where its grip left it (-1: above the drawing)
+int     g_qbx0 = 0, g_qby0 = 0, g_qbw = 0, g_qbh = 0;   // the quick bar this frame
+uint    g_qb_click = 0;                   // the grip's last click (a double click puts the bar back)
 bool    g_inv = false;
 int     g_psw = 0;                        // width of Slot Draw's own price scale (inverted chart), else 0
-int     g_fo_lines = 0;                   // other programs' price objects on the chart (they are not inverted)
+bool    g_cd = true;                      // 1.71: the candle countdown is shown (GV SD_CD)
+string  g_cd_sig = "";                    // what it shows now: drawn again only when this changes
+// 1.80: market hours
+#define TZ_N 16
+string  TZ_NM[TZ_N] = {"Server time", "This computer", "UTC", "Tehran", "Kabul", "Dubai", "Istanbul", "London", "Berlin · Paris",
+                       "New York", "Chicago", "Los Angeles", "Tokyo", "Sydney", "India", "Hong Kong · Singapore"};
+int     TZ_B[TZ_N] = {0, 0, 0, 210, 270, 240, 180, 0, 60, -300, -360, -480, 540, 600, 330, 480};   // standard offset, minutes
+int     TZ_R[TZ_N] = {0, 0, 0, 0, 0, 0, 0, 2, 2, 1, 1, 1, 0, 3, 0, 0};        // daylight saving: 1 US, 2 Europe, 3 Australia
+string  XC_NM[4] = {"Sydney", "Tokyo", "London", "New York"};             // the exchanges (official hours, local time)
+int     XC_Z[4] = {13, 12, 7, 9};                                          // their time zone (TZ_*)
+int     XC_A[4] = {600, 540, 480, 570}, XC_B[4] = {960, 930, 990, 960};    // open / close, minutes of the local day
+color   XC_C[4] = {C'0,150,136', C'0,150,136', C'41,98,255', C'255,152,0'}; // the session colours (Asia, London, New York)
+int     g_tz = 0;                         // the session panel's time zone: 0 server, 1 this computer, 2.. TZ_*
+int     g_xcs = 12;                       // exchanges shown (bits: 1 Sydney, 2 Tokyo, 4 London, 8 New York)
+bool    g_mx_ln = false;                  // their open / close lines on the chart
+int     g_mk_cm = 0, g_mk_om = 0;         // alert minutes before the symbol's market closes / a shown exchange opens (0 off)
+bool    g_mk_ok = false, g_mk_open = true; // the symbol's trading hours: given by the broker, open now
+datetime g_mk_chg = 0, g_mk_at = 0;       // when that changes (server time; 0 = not within ten days), computed at
+datetime g_mk_said = 0;                   // the close alerted last
+string  g_hol[];                          // today's / tomorrow's holidays, lines for the panel
+uint    g_hol_at = 0;
+datetime g_xlT[];                         // exchange opens / closes for the chart lines
+int     g_xlE[];
+bool    g_xlO[];
+int     g_fo_lines = 0;                   // other programs' price objects on the chart that are not inverted
 double  g_iva = 0, g_ivb = 0;             // inverted chart: y = g_iva + g_ivb * price
 ENUM_CHART_PROPERTY_INTEGER IV_P[12] = {CHART_COLOR_CHART_UP, CHART_COLOR_CHART_DOWN, CHART_COLOR_CANDLE_BULL, CHART_COLOR_CANDLE_BEAR,
                                         CHART_COLOR_CHART_LINE, CHART_SHOW_PRICE_SCALE, CHART_SHOW_GRID, CHART_SHOW_BID_LINE,
@@ -778,6 +836,24 @@ void Icon(CSurf &s, const string id, const double cx, const double cy, const col
       IFill(s, cx, cy, k, ar, c, a);
       s.Disc(cx, cy, 1.6 * k, c, a);
      }
+   else if(id == "TPLI")                                   // templates: three tiles and a plus
+     {
+      s.RLine(cx - 6.5 * k, cy - 6.5 * k, 5 * k + 1, 5 * k + 1, 1.5, c, a, a, 1.4);
+      s.RLine(cx + 1.5 * k, cy - 6.5 * k, 5 * k + 1, 5 * k + 1, 1.5, c, a, a, 1.4);
+      s.RLine(cx - 6.5 * k, cy + 1.5 * k, 5 * k + 1, 5 * k + 1, 1.5, c, a, a, 1.4);
+      IL(s, cx, cy, k, 4.2, 1.5, 4.2, 6.9, c, 1.5, a);
+      IL(s, cx, cy, k, 1.5, 4.2, 6.9, 4.2, c, 1.5, a);
+     }
+   else if(id == "PEN")                                    // line colour
+     {
+      IL(s, cx, cy, k, -5.0, 4.0, 3.5, -4.5, c, 2.6, a);
+      IL(s, cx, cy, k, -5.8, 4.8, -6.4, 6.0, c, 1.4, a);
+     }
+   else if(id == "BKT")                                    // fill colour
+     {
+      s.RRect(cx - 5.5 * k, cy - 5.5 * k, 11 * k, 11 * k, 2.5 * k, c, a * 0.35);
+      s.RLine(cx - 5.5 * k, cy - 5.5 * k, 11 * k, 11 * k, 2.5 * k, c, a, a, 1.4);
+     }
    else if(id == "INV")
      {
       IL(s, cx, cy, k, -7, 0, 7, 0, c, 1.4, a * 0.55);
@@ -914,6 +990,8 @@ void FoAdd(const int k, const double p1, const datetime t1, const double p2, con
 
 void FoScan()
   {
+   if(g_inv)
+      MirHide();                                            // 1.70: drawn upside down by Slot Draw instead
    FoN = 0;
    g_fo_lines = 0;
    g_fo_at = GetTickCount();
@@ -1012,22 +1090,27 @@ bool Layers()
    int w = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS), h = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
    if(w <= 0 || h <= 0)
       return false;
-   if(!g_ok || ObjectFind(0, SD + "BACK") < 0 || ObjectFind(0, SD + "FRONT") < 0 || ObjectFind(0, SD + "UI") < 0)
+   if(!g_ok || ObjectFind(0, SD + "BACK") < 0 || ObjectFind(0, SD + "FRONT") < 0 || ObjectFind(0, SD + "UI") < 0 ||
+      ObjectFind(0, SD + "CD") < 0)
      {
       g_back.Destroy();
       g_front.Destroy();
+      g_cdc.Destroy();
       g_ui.Destroy();
       if(!g_back.CreateBitmapLabel(0, 0, SD + "BACK", 0, 0, w, h, COLOR_FORMAT_ARGB_NORMALIZE))
          return false;
       if(!g_front.CreateBitmapLabel(0, 0, SD + "FRONT", 0, 0, w, h, COLOR_FORMAT_ARGB_NORMALIZE))
          return false;
+      if(!g_cdc.CreateBitmapLabel(0, 0, SD + "CD", 0, 0, 40, 18, COLOR_FORMAT_ARGB_NORMALIZE))   // 1.71: over the drawings, under the toolbar
+         return false;
       if(!g_ui.CreateBitmapLabel(0, 0, SD + "UI", 0, 0, w, h, COLOR_FORMAT_ARGB_NORMALIZE))
          return false;
       ObjectSetInteger(0, SD + "BACK", OBJPROP_BACK, true);          // fills behind the candles
       ObjectSetInteger(0, SD + "FRONT", OBJPROP_BACK, false);
+      ObjectSetInteger(0, SD + "CD", OBJPROP_BACK, false);
       ObjectSetInteger(0, SD + "UI", OBJPROP_BACK, false);
-      string nm[3] = {"BACK", "FRONT", "UI"};
-      for(int i = 0; i < 3; i++)
+      string nm[4] = {"BACK", "FRONT", "CD", "UI"};
+      for(int i = 0; i < 4; i++)
         {
          ObjectSetInteger(0, SD + nm[i], OBJPROP_SELECTABLE, false);
          ObjectSetInteger(0, SD + nm[i], OBJPROP_ZORDER, -1);  // other programs' objects first for clicks
@@ -1037,6 +1120,7 @@ bool Layers()
       g_ok = true;
       g_w = w;
       g_h = h;
+      g_cd_sig = "";
       FieldsReset();                                                 // the text fields go on top again
       Need();
      }
@@ -1342,6 +1426,114 @@ void VpBars(CDraw *d, const bool session, const double glow)
      }
   }
 
+// ---------------- labels of lines and boxes (1.60): their place, colour, size, the price, along a slanted line
+bool LabelPos(const int t) { return t == T_TREND || t == T_HLINE || t == T_VLINE || t == T_BOX || t == T_CHAN || t == T_RAY; }
+
+color LabelClr(CDraw *d) { return d.tclr == clrNONE ? d.clr : d.tclr; }
+
+string LabelStr(CDraw *d, const string price)
+  {
+   if(!d.lpx || price == "")
+      return d.text;
+   return d.text == "" ? price : d.text + "  " + price;
+  }
+
+// a label that sits on its line: the line stops under it (a patch of the chart's background, turned with the text)
+void LabelGap(const double x, const double y, const int anchor, const int tw, const int th, const double ang)
+  {
+   int hz = anchor & 3, vt = anchor & 12;
+   double ax = hz == AX_C ? tw / 2.0 : (hz == AX_R ? (double)tw : 0), ay = vt == AY_M ? th / 2.0 : (vt == AY_B ? (double)th : 0);
+   double cs = MathCos(ang), sn = MathSin(ang), xs[4], ys[4], uu[4], vv[4];
+   uu[0] = -ax - 4; uu[1] = tw - ax + 4; uu[2] = tw - ax + 4; uu[3] = -ax - 4;
+   vv[0] = -ay; vv[1] = -ay; vv[2] = th - ay; vv[3] = th - ay;
+   for(int i = 0; i < 4; i++)
+     {
+      xs[i] = x + uu[i] * cs - vv[i] * sn;
+      ys[i] = y + uu[i] * sn + vv[i] * cs;
+     }
+   g_front.Poly(xs, ys, 4, (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND), 1.0);
+  }
+
+// the label of a segment A-B on the screen: at its start, middle or end; above, on or below it; turned with it when asked.
+// price: the text for "price" (a horizontal line), or "" to read the price where the label sits (a slanted line)
+void LineLabel(CDraw *d, double ax, double ay, double bx, double by, string price, const bool turn)
+  {
+   if(bx < ax || (bx == ax && by < ay))
+     {
+      double k = ax; ax = bx; bx = k;
+      k = ay; ay = by; by = k;
+     }
+   double dx = bx - ax, dy = by - ay, len = MathSqrt(dx * dx + dy * dy);
+   if(len < 1)
+     {
+      dx = 1; dy = 0; len = 1;
+     }
+   double ux = dx / len, uy = dy / len, pad = 8;
+   double at = d.lh == 0 ? pad : (d.lh == 1 ? len / 2 : len - pad);
+   if(len < 2 * pad) at = len / 2;
+   double px = ax + ux * at, py = ay + uy * at;
+   if(d.lpx && price == "")
+     {
+      datetime t;
+      double p;
+      if(TP((int)MathRound(px), (int)MathRound(py), t, p))
+         price = DoubleToString(p, _Digits);
+     }
+   string txt = LabelStr(d, price);
+   if(txt == "")
+      return;
+   bool rot = turn && d.lrot == 1 && MathAbs(uy) > 0.01;
+   double nx = rot ? uy : 0, ny = rot ? -ux : -1, gap = 4 + d.width / 2.0;   // (nx, ny): up from the line
+   int hz = d.lh == 0 ? AX_L : (d.lh == 1 ? AX_C : AX_R), vt = AY_M;
+   if(d.lv == 0) { px += nx * gap; py += ny * gap; vt = AY_B; }
+   else if(d.lv == 2) { px -= nx * gap; py -= ny * gap; vt = AY_T; }
+   double ang = rot ? MathArctan2(uy, ux) : 0;
+   string f = d.lb ? g_fontb : g_font;
+   int wg = d.lb ? g_fbw : FW_NORMAL;
+   if(d.lv == 1)
+     {
+      int tw = 0, th = 0;
+      g_front.Measure(txt, f, d.lfs, wg, tw, th);
+      LabelGap(px, py, hz | vt, tw, th, ang);
+     }
+   g_front.WriteRot(px, py, txt, LabelClr(d), f, d.lfs, wg, ang, hz | vt);
+  }
+
+// the label of a vertical line: left of it, on it or right of it; at the top, middle or bottom
+void VLabel(CDraw *d, const int x)
+  {
+   string txt = LabelStr(d, TimeToString(d.t[0], TIME_DATE | TIME_MINUTES));
+   if(txt == "")
+      return;
+   int hz = d.lh == 0 ? AX_R : (d.lh == 1 ? AX_C : AX_L), vt = d.lv == 0 ? AY_T : (d.lv == 1 ? AY_M : AY_B);
+   int px = d.lh == 0 ? x - 6 : (d.lh == 1 ? x : x + 6), py = d.lv == 0 ? 12 : (d.lv == 1 ? g_h / 2 : g_h - 32);
+   string f = d.lb ? g_fontb : g_font;
+   int wg = d.lb ? g_fbw : FW_NORMAL;
+   if(d.lh == 1)
+     {
+      int tw = 0, th = 0;
+      g_front.Measure(txt, f, d.lfs, wg, tw, th);
+      LabelGap(px, py, hz | vt, tw, th, 0);
+     }
+   g_front.Write(px, py, txt, LabelClr(d), f, d.lfs, wg, hz | vt);
+  }
+
+// the label of a box: left, centre or right; top, middle or bottom, inside it (the price of that edge)
+void BoxLabel(CDraw *d, const int x0, const int y0, const int x1, const int y1)
+  {
+   int xa = MathMin(x0, x1), xb = MathMax(x0, x1), ya = MathMin(y0, y1), yb = MathMax(y0, y1);
+   double ptop = y0 <= y1 ? d.p[0] : d.p[1], pbot = y0 <= y1 ? d.p[1] : d.p[0];
+   double pr = d.lv == 0 ? ptop : (d.lv == 2 ? pbot : (ptop + pbot) / 2);
+   string txt = LabelStr(d, DoubleToString(pr, _Digits));
+   if(txt == "")
+      return;
+   int hz = d.lh == 0 ? AX_L : (d.lh == 1 ? AX_C : AX_R), vt = d.lv == 0 ? AY_T : (d.lv == 1 ? AY_M : AY_B);
+   int px = d.lh == 0 ? xa + 7 : (d.lh == 1 ? (xa + xb) / 2 : xb - 7), py = d.lv == 0 ? ya + 5 : (d.lv == 1 ? (ya + yb) / 2 : yb - 5);
+   if(d.al != AL_OFF && d.lh == 2 && d.lv == 0)
+      px -= 20;                                             // clear of the bell
+   g_front.Write(px, py, txt, LabelClr(d), d.lb ? g_fontb : g_font, d.lfs, d.lb ? g_fbw : FW_NORMAL, hz | vt);
+  }
+
 void DrawOne(CDraw *d, const bool sel, const bool hov)
   {
    int n = d.N();
@@ -1358,8 +1550,11 @@ void DrawOne(CDraw *d, const bool sel, const bool hov)
       int tx = TagX(y);
       string ps = DoubleToString(d.p[0], _Digits);
       Tag(g_front, tx, y, ps, d.clr, AX_R | AY_M);
-      if(d.text != "")
-         Tx(g_front, 12, y - 5, d.text, d.clr, 10, true, AX_L | AY_B, false);
+        {
+         int pw = 0, ph = 0;
+         g_front.Measure(ps, g_fontb, 9, g_fbw, pw, ph);
+         LineLabel(d, 0, y, tx - pw - 22 - (d.al != AL_OFF ? 26 : 0), y, ps, false);
+        }
       if(d.al != AL_OFF)
         {
          int tw = 0, th = 0;
@@ -1376,8 +1571,7 @@ void DrawOne(CDraw *d, const bool sel, const bool hov)
          g_front.Ln(x, 0, x, g_h - 1, d.clr, w + 6, 0, glow);
       g_front.Ln(x, 0, x, g_h - 1, d.clr, w, d.style);
       Tag(g_front, x, g_h - 4, TimeToString(d.t[0], TIME_DATE | TIME_MINUTES), d.clr, AX_C | AY_B);
-      if(d.text != "")
-         Tx(g_front, x + 6, 12, d.text, d.clr, 10, true, AX_L | AY_T, false);
+      VLabel(d, x);
      }
    else if(d.type == T_TREND)
      {
@@ -1388,8 +1582,8 @@ void DrawOne(CDraw *d, const bool sel, const bool hov)
          g_front.Ln(x1, y1, x2, y2, d.clr, w + 6, 0, glow);
       g_front.Ln(x1, y1, x2, y2, d.clr, w, d.style);
       int ax, ay, bx, by;
-      if(d.text != "" && XY(d.t[0], d.p[0], ax, ay) && XY(d.t[1], d.p[1], bx, by))
-         Tx(g_front, (ax + bx) / 2, (ay + by) / 2 - 7, d.text, d.clr, 10, true, AX_C | AY_B, false);
+      if((d.text != "" || d.lpx) && XY(d.t[0], d.p[0], ax, ay) && XY(d.t[1], d.p[1], bx, by))
+         LineLabel(d, ax, ay, bx, by, "", true);
       if(d.al != AL_OFF && XY(d.t[1], d.p[1], bx, by))
          Icon(g_front, "ALR", bx + 13, by - 13, d.armed ? d.clr : U_DIM, 0.75);
      }
@@ -1428,8 +1622,7 @@ void DrawOne(CDraw *d, const bool sel, const bool hov)
          double ym = (y0 + y1) / 2.0;
          g_front.Ln(x0, ym, x1, ym, d.clr, MathMax(1.0, w - 1), 1, 0.9);
         }
-      if(d.text != "")
-         Tx(g_front, MathMin(x0, x1) + 7, MathMin(y0, y1) + 5, d.text, d.clr, 10, true, AX_L | AY_T, false);
+      BoxLabel(d, x0, y0, x1, y1);
       if(d.al != AL_OFF)
          Icon(g_front, "ALR", MathMax(x0, x1) - 12, MathMin(y0, y1) + 12, d.armed ? d.clr : U_DIM, 0.75);
      }
@@ -1571,8 +1764,8 @@ void DrawOne(CDraw *d, const bool sel, const bool hov)
       if(d.mid)
          g_front.Ln(ax, ay + off / 2, bx, by + off / 2, d.clr, MathMax(1.0, w - 1), 1, 0.85);
       int px, py, qx, qy;
-      if(d.text != "" && XY(d.t[0], d.p[0], px, py) && XY(d.t[1], d.p[1], qx, qy))
-         Tx(g_front, (px + qx) / 2, (py + qy) / 2 - 7, d.text, d.clr, 10, true, AX_C | AY_B, false);
+      if((d.text != "" || d.lpx) && XY(d.t[0], d.p[0], px, py) && XY(d.t[1], d.p[1], qx, qy))
+         LineLabel(d, px, py, qx, qy, "", true);
      }
    else if(d.type == T_LONG || d.type == T_SHORT)
      {
@@ -1621,8 +1814,11 @@ void DrawOne(CDraw *d, const bool sel, const bool hov)
       int tx = TagX(y);
       string ps = DoubleToString(d.p[0], _Digits);
       Tag(g_front, tx, y, ps, d.clr, AX_R | AY_M);
-      if(d.text != "")
-         Tx(g_front, x + 6, y - 5, d.text, d.clr, 10, true, AX_L | AY_B, false);
+        {
+         int pw = 0, ph = 0;
+         g_front.Measure(ps, g_fontb, 9, g_fbw, pw, ph);
+         LineLabel(d, x, y, MathMax(x + 40, tx - pw - 22 - (d.al != AL_OFF ? 26 : 0)), y, ps, false);
+        }
       if(d.al != AL_OFF)
         {
          int tw = 0, th = 0;
@@ -2340,8 +2536,30 @@ void Flyout()
       return;
      }
    int t[];
-   int n = GrTools(g_fly, t), rows = n + (g_fly == 4 ? 1 : 0);
-   int w = 250, rh = 34, h = rows * rh + 12, x, y;
+   int n = GrTools(g_fly, t);
+   // the rows: each tool, then its templates (1.60), then the session profile switch
+   int rk[], rv[], rows = 0, h = 12;
+   for(int i = 0; i <= n; i++)
+     {
+      if(i == n && g_fly != 4)
+         break;
+      ArrayResize(rk, rows + 1); ArrayResize(rv, rows + 1);
+      rk[rows] = i == n ? 2 : 0; rv[rows] = i == n ? 0 : t[i];
+      rows++;
+      h += 34;
+      if(i == n)
+         break;
+      int idx[];
+      int c = MathMin(9, TplList(t[i], idx));               // the first nine (Shift+1..9); all of them in the templates menu
+      for(int j = 0; j < c; j++)
+        {
+         ArrayResize(rk, rows + 1); ArrayResize(rv, rows + 1);
+         rk[rows] = 1; rv[rows] = idx[j];
+         rows++;
+         h += 26;
+        }
+     }
+   int w = 250, rh = 34, x, y;
    if(g_vert)
      {
       x = g_tx + g_tw / 2 > g_w / 2 ? g_tx - 8 - w : g_tx + g_tw + 8;
@@ -2356,17 +2574,31 @@ void Flyout()
    y = MathMax(4, MathMin(g_h - h - 4, y));
    Glass(g_ui, x, y, w, h, 14);
    ZAdd("FLYBG", x, y, w, h, "");
+   int ry = y + 6;
    for(int i = 0; i < rows; i++)
      {
-      int ry = y + 6 + i * rh;
-      bool svp = i == n;
-      string id = svp ? "FLYSVP" : "FLYT" + IntegerToString(t[i]);
-      bool on = svp ? g_svp : g_tool == t[i];
+      if(rk[i] == 1)                                        // a template: pick the tool with this look
+        {
+         int k = rv[i];
+         string tid = "FLYP" + IntegerToString(k);
+         bool ton = g_tool == g_tpT[k] && g_tpend == k, thov = g_uihover == tid;
+         BtnBg(g_ui, x + 18, ry, w - 24, 24, ton, thov, U_ON, 7);
+         g_ui.Disc(x + 32, ry + 11.5, 4.5, StyleClr(g_tpS[k]), 1.0);
+         g_ui.Ring(x + 32, ry + 11.5, 4.5, 1.0, U_INK, 0.2);
+         Tx(g_ui, x + 46, ry + 12, TplName(k), ton ? clrWhite : (thov ? U_TXT : U_DIM), 9, false, AX_L | AY_M, false);
+         ZAdd(tid, x + 18, ry, w - 24, 24, "Draw it with this template");
+         ry += 26;
+         continue;
+        }
+      bool svp = rk[i] == 2;
+      int tt = rv[i];
+      string id = svp ? "FLYSVP" : "FLYT" + IntegerToString(tt);
+      bool on = svp ? g_svp : g_tool == tt && g_tpend < 0;
       bool hov = g_uihover == id;
       BtnBg(g_ui, x + 6, ry, w - 12, rh - 2, on && !svp, hov, U_ON, 8);
       color c = on && !svp ? clrWhite : (hov ? U_TXT : U_DIM);
-      Icon(g_ui, svp ? "SVP" : "T" + IntegerToString(t[i]), x + 26, ry + (rh - 3) / 2.0, c, 0.9);
-      Tx(g_ui, x + 46, ry + rh / 2 - 1, svp ? "Session volume profile" : TypeName(t[i]), on && !svp ? clrWhite : U_TXT, 9, false, AX_L | AY_M);
+      Icon(g_ui, svp ? "SVP" : "T" + IntegerToString(tt), x + 26, ry + (rh - 3) / 2.0, c, 0.9);
+      Tx(g_ui, x + 46, ry + rh / 2 - 1, svp ? "Session volume profile" : TypeName(tt), on && !svp ? clrWhite : U_TXT, 9, false, AX_L | AY_M);
       if(svp)
         {
          Tx(g_ui, x + w - 16, ry + rh / 2 - 1, g_svp ? "On" : "Off", g_svp ? U_ON : U_DIM, 9, true, AX_R | AY_M);
@@ -2374,9 +2606,10 @@ void Flyout()
         }
       else
         {
-         Tx(g_ui, x + w - 16, ry + rh / 2 - 1, HotName(t[i]), on ? clrWhite : U_DIM, 8, false, AX_R | AY_M, false);
+         Tx(g_ui, x + w - 16, ry + rh / 2 - 1, HotName(tt), on ? clrWhite : U_DIM, 8, false, AX_R | AY_M, false);
          ZAdd(id, x + 6, ry, w - 12, rh - 2, "");
         }
+      ry += rh;
      }
   }
 
@@ -2679,12 +2912,15 @@ void Hairline(const int x, const int y, const int r)
   }
 
 // the header of a card: drag it to move the card
-void Head(const int x0, const int y0, const int x, const int y, const string title, const bool tr = true)
+void Head(const int x0, const int y0, const int x, const int y, const string title, const bool tr = true, const int maxw = 0)
   {
    if(g_pass > 0)
       return;
    ZAdd("CHEAD", x0, y0, PW, 44, "Drag to move this card");
-   Tx(g_ui, x, y + 13, title, U_TXT, 11, true, AX_L | AY_M, tr);
+   int fs = 11;
+   while(maxw > 0 && fs > 8 && TW(title, fs, true, tr) > maxw)
+      fs--;                                                 // a long name: smaller, clear of the buttons
+   Tx(g_ui, x, y + 13, title, U_TXT, fs, true, AX_L | AY_M, tr);
   }
 
 // tabs of the drawing card: a segmented control
@@ -2993,6 +3229,37 @@ int LabelTab(CDraw *d, const int x, const int lx, const int r, int y)
    Lbl(x, y, "Label");
    Field("TXT", lx, y - 2, r - lx, 26, d.text, "A label on the drawing (optional), then Enter");
    y += 34;
+   if(LabelPos(t))                                          // 1.60: where it sits, its text
+     {
+      bool vl = t == T_VLINE, bx = t == T_BOX;
+      string hn[3], vn[3];
+      hn[0] = "Left"; hn[1] = vl ? "On line" : "Center"; hn[2] = "Right";
+      vn[0] = bx || vl ? "Top" : "Above"; vn[1] = bx || vl ? "Middle" : "On line"; vn[2] = bx || vl ? "Bottom" : "Below";
+      int bw = (r - lx - 8) / 3;
+      Lbl(x, y, "Place");
+      for(int i = 0; i < 3; i++)
+         CBtn("LBH" + IntegerToString(i), lx + i * (bw + 4), y, bw, 22, hn[i], d.lh == i, vl ? "Left of the line, on it or right of it" : "Where the label sits along it");
+      y += 26;
+      for(int i = 0; i < 3; i++)
+         CBtn("LBV" + IntegerToString(i), lx + i * (bw + 4), y, bw, 22, vn[i], d.lv == i, bx ? "Where the label sits in the box" : (vl ? "Top, middle or bottom of the chart" : "Above the line, on it or below it"));
+      y += 30;
+      Lbl(x, y, "Text");
+      int fsz[5] = {8, 10, 12, 14, 18};
+      int sw = (r - lx - 20) / 6;
+      for(int i = 0; i < 5; i++)
+         CBtn("LBF" + IntegerToString(fsz[i]), lx + i * (sw + 4), y, sw, 22, IntegerToString(fsz[i]), d.lfs == fsz[i], "Text size", clrNONE, false);
+      CBtn("LBB", lx + 5 * (sw + 4), y, r - lx - 5 * (sw + 4), 22, "B", d.lb, "Bold", clrNONE, false);
+      y += 30;
+      y += ColourRow("Text colour", "TXC", LabelClr(d), x, lx, r, y);
+      Lbl(x, y, "Show");
+      bool along = t == T_TREND || t == T_CHAN;
+      int nb = along ? 3 : 2, ow = (r - lx - 4 * (nb - 1)) / nb;
+      CBtn("LBP", lx, y, ow, 22, vl ? "Time" : "Price", d.lpx, vl ? "The time after the text (on / off)" : "The price after the text (on / off)");
+      CBtn("LBA", lx + ow + 4, y, ow, 22, "Line colour", d.tclr == clrNONE, "The text in the line's colour");
+      if(along)
+         CBtn("LBR", lx + 2 * (ow + 4), y, ow, 22, "Along", d.lrot == 1, "The text along the slanted line");
+      y += 30;
+     }
    if(t != T_TREND && t != T_HLINE && t != T_BOX && t != T_RAY)
       return y;
    Lbl(x, y, "Alert");
@@ -3040,23 +3307,8 @@ int MoreTab(CDraw *d, const int x, const int lx, const int r, int y, const bool 
       Hairline(x, y + 2, r);
       y += 12;
       Lbl(x, y, "Template");
-      int bw = (r - lx - 4) / 2;
-      CBtn("TSAVE", lx, y, bw, 22, "Save", false, "Save this style as a template");
-      CBtn("TRESET", lx + bw + 4, y, bw, 22, "Reset", false, "Back to the factory style");
+      CBtn("TMENU2", lx, y, r - lx, 22, "Templates…", g_menu == "TPL" && g_mby == "TMENU2", "Save the look under a name, or apply a saved one");
       y += 30;
-      int nt = TplCount(d.type);
-      if(nt > 0)
-        {
-         int cw = 26, gap = 7, per = MathMax(1, (r - lx + gap) / (cw + gap)), j = 0;
-         for(int k = 0; k < ArraySize(g_tpT); k++)
-           {
-            if(g_tpT[k] != d.type)
-               continue;
-            TplChip(k, j, lx + (j % per) * (cw + gap), y + 4 + (j / per) * (cw + gap), cw);
-            j++;
-           }
-         y += ((nt + per - 1) / per) * (cw + gap) + 6;
-        }
      }
    Hairline(x, y + 2, r);
    y += 12;
@@ -3074,11 +3326,12 @@ int CardBody(CDraw *d, const int x0, const int y0)
    int tab = g_ctab;
    if(tab == 1 && !label)
       tab = 0;
-   Head(x0, y0, x, y, TypeName(t));
+   Head(x0, y0, x, y, TypeName(t), true, r - 150 - x);
    IBtn("CLOSE", "CLOSE", r - 26, y, 26, false, "Close");
    IBtn("DEL", "TRASH", r - 56, y, 26, false, "Delete (Delete key)", C'242,54,69');
    IBtn("CLONE", "COPY", r - 86, y, 26, false, "Clone");
    IBtn("LOCK", d.lock ? "LOCK" : "UNLOCK", r - 116, y, 26, d.lock, d.lock ? "Locked: click to unlock" : "Lock: it cannot be moved");
+   IBtn("TMENU", "TPLI", r - 146, y, 26, g_menu == "TPL" && g_mby == "TMENU", "Templates");
    y += 40;
    string nm[3];
    int ids[3], n = 0;
@@ -3309,7 +3562,10 @@ int TbSetBody(const int x0, const int y0)
    Toggle("NAV", lx, y, g_nav, "Drag the chart in every direction; the wheel zooms (off: MetaTrader's own scrolling)");
    y += 30;
    Lbl(x, y, "Halo");
-   Toggle("HALO", lx, y, g_halo, "A glow on the drawing under the mouse or selected, and soft edges (off: crisp lines and text)");
+   Toggle("HALO", lx, y, g_halo, "A glow on the drawing under the mouse or selected");
+   y += 30;
+   Lbl(x, y, "Candle countdown");
+   Toggle("CDN", lx, y, g_cd, "Time left until this candle closes, next to the price (like TradingView)");
    y += 30;
    Lbl(x, y, "Theme");
    bw = (r - lx - 8) / 3;
@@ -3366,7 +3622,7 @@ int TbSetBody(const int x0, const int y0)
    y += 22;
    y += Note(x, y, r, "Shift + T trend · H horizontal · V vertical · P path · C channel · F Fibonacci · E Fib extension · G Gann · " +
              "R rectangle · X text · B brush · L long · S short · U volume profile · W VWAP · Y ray · M ruler", U_TXT, true);
-   y += Note(x, y, r, "Ctrl+C copy · Ctrl+V paste · Ctrl+A select all · Ctrl+Z undo · Delete · Esc · Shift+Q reset chart · Shift+I invert", U_TXT, true);
+   y += Note(x, y, r, "Ctrl+C copy · Ctrl+V paste · Ctrl+A select all · Ctrl+Z undo · Delete · Esc · Shift+Q reset chart · Shift+I invert · Shift+1..9 templates", U_TXT, true);
    return y + 10;
   }
 
@@ -3473,9 +3729,9 @@ int AutoBody(const int x0, const int y0)
    Head(x0, y0, x, y, "Auto");
    IBtn("CLOSE", "CLOSE", r - 26, y, 26, false, "Close");
    y += 40;
-   string tn[3] = {"Levels", "Sessions", "Gaps"};
-   int ti[3] = {0, 1, 2};
-   Tabs(x, y, r, tn, ti, 3, g_mtab, "MT");
+   string tn[4] = {"Levels", "Sessions", "Gaps", "Market"};
+   int ti[4] = {0, 1, 2, 3};
+   Tabs(x, y, r, tn, ti, 4, g_mtab, "MT");
    y += 36;
    if(g_mtab == 0)
      {
@@ -3514,7 +3770,7 @@ int AutoBody(const int x0, const int y0)
       y += SwRow(x, r, y, "SP_NA", "Alert 15 min before high-impact news", g_sp_na);
       y += Note(x, y, r, "Session times: the indicator's inputs (server time). Boxes show on H1 and below.", U_DIM) + 4;
      }
-   else
+   else if(g_mtab == 2)
      {
       y += SwRow(x, r, y, "FV_ON", "Fair value gaps", g_fv_on);
       Lbl(x, y, "Minimum");
@@ -3538,6 +3794,44 @@ int AutoBody(const int x0, const int y0)
       Dots("FV_S", lx, y, g_fv_bear);
       y += 30;
       y += Note(x, y, r, "A gap shrinks as the price fills it and goes when it is full.", U_DIM) + 4;
+     }
+   else                                                    // 1.80: market hours
+     {
+      if(g_pass == 0)
+         Tx(g_ui, x, y + 11, "Time zone", U_DIM, 9, false, AX_L | AY_M);
+      y += 24;
+      CBtn("TZP", x, y, 28, 24, "‹", false, "Previous time zone", clrNONE, false);
+      if(g_pass == 0)
+         Tx(g_ui, (x + r) / 2, y + 12, TzLabel(), U_TXT, 9, true, AX_C | AY_M, false);
+      CBtn("TZN", r - 28, y, 28, 24, "›", false, "Next time zone", clrNONE, false);
+      y += 32;
+      y += Note(x, y, r, "The session panel, the alerts and the lines' labels use this time zone; the chart's time axis stays in server time.", U_DIM) + 6;
+      Hairline(x, y + 2, r);
+      y += 12;
+      if(g_pass == 0)
+         Tx(g_ui, x, y + 11, "Exchanges", U_DIM, 9, false, AX_L | AY_M);
+      y += 24;
+      int bw = (r - x - 12) / 4;
+      for(int i = 0; i < 4; i++)
+         CBtn("MX_S" + IntegerToString(i), x + i * (bw + 4), y, bw, 22, XC_NM[i], (g_xcs & (1 << i)) != 0, "Show this exchange's hours (panel, lines, alert)");
+      y += 30;
+      y += SwRow(x, r, y, "MX_LN", "Open / close lines on the chart", g_mx_ln);
+      Hairline(x, y + 2, r);
+      y += 12;
+      Lbl(x, y, "Alert before close");
+      int cv[4] = {0, 15, 30, 60};
+      bw = (r - lx - 12) / 4;
+      for(int i = 0; i < 4; i++)
+         CBtn("MK_C" + IntegerToString(cv[i]), lx + i * (bw + 4), y, bw, 22, cv[i] == 0 ? "Off" : IntegerToString(cv[i]), g_mk_cm == cv[i],
+              "Minutes before this symbol's market closes", clrNONE, cv[i] == 0);
+      y += 30;
+      Lbl(x, y, "Alert before open");
+      int ov[4] = {0, 5, 15, 30};
+      for(int i = 0; i < 4; i++)
+         CBtn("MK_O" + IntegerToString(ov[i]), lx + i * (bw + 4), y, bw, 22, ov[i] == 0 ? "Off" : IntegerToString(ov[i]), g_mk_om == ov[i],
+              "Minutes before a ticked exchange opens", clrNONE, ov[i] == 0);
+      y += 30;
+      y += Note(x, y, r, "Close: this symbol's trading hours from the broker. Open: the exchanges ticked above (official hours, each with its own daylight saving). Holidays: MetaTrader's calendar.", U_DIM) + 4;
      }
    return y + 4;
   }
@@ -3569,9 +3863,11 @@ int SpBody(const int x0, const int y0, const int w)
    y += 26;
    if(g_sp_fold)
       return y + 2;
-   string sec[3] = {"Now", "Sessions today", "News"};
-   for(int k = 0; k < 3; k++)
+   string sec[4] = {"Now", "Sessions today", "News", "Market hours"};
+   int ord[4] = {3, 0, 1, 2};                             // 1.80: market hours first
+   for(int q = 0; q < 4; q++)
      {
+      int k = ord[q];
       if(g_pass == 0)
         {
          string id = "PNS" + IntegerToString(k);
@@ -3634,6 +3930,12 @@ void AutoClick(const string id)
    else if(StringFind(id, "FV_L") == 0) g_fv_look = MathMax(50, MathMin(5000, (int)StringToInteger(StringSubstr(id, 4))));
    else if(StringFind(id, "FV_B") == 0) g_fv_bull = g_pal[(int)StringToInteger(StringSubstr(id, 4))];
    else if(StringFind(id, "FV_S") == 0) g_fv_bear = g_pal[(int)StringToInteger(StringSubstr(id, 4))];
+   else if(id == "TZP") g_tz = (g_tz + TZ_N - 1) % TZ_N;              // 1.80: market hours
+   else if(id == "TZN") g_tz = (g_tz + 1) % TZ_N;
+   else if(StringFind(id, "MX_S") == 0) { int i = (int)StringToInteger(StringSubstr(id, 4)); if(i >= 0 && i < 4) g_xcs ^= 1 << i; g_hol_at = 0; }
+   else if(id == "MX_LN") g_mx_ln = !g_mx_ln;
+   else if(StringFind(id, "MK_C") == 0) g_mk_cm = MathMax(0, MathMin(240, (int)StringToInteger(StringSubstr(id, 4))));
+   else if(StringFind(id, "MK_O") == 0) g_mk_om = MathMax(0, MathMin(240, (int)StringToInteger(StringSubstr(id, 4))));
    SetSave();
    AutoBuild();
   }
@@ -3681,16 +3983,12 @@ void CardPos(const int h, int &x, int &y)
 
 void Card()
   {
-   ArrayResize(g_eds, 0);
    g_ch = 0;
    CDraw *d = NULL;
    if(g_panel == 0)
      {
-      if(!HasSel() || g_hidden)
-        {
-         FieldSweep();
+      if(!HasSel() || g_hidden || !CardOn())
          return;
-        }
       d = g_d[g_sel];
      }
    g_pass = 1;
@@ -3708,7 +4006,320 @@ void Card()
    Glass(g_ui, x0, y0, PW, hgt, 16, g_mode == 3);
    ZAdd("CARD", x0, y0, PW, hgt, "");
    Body(d, x0, y0);
-   FieldSweep();
+  }
+
+// ---------------- menus (1.60): templates, colours, width, style; under the button that opened them
+bool InMenu(const int mx, const int my) { return g_menu != "" && g_mrw > 0 && mx >= g_mrx && mx < g_mrx + g_mrw && my >= g_mry && my < g_mry + g_mrh; }
+
+void MenuClose()
+  {
+   if(g_menu == "")
+      return;
+   g_menu = "";
+   g_mby = "";
+   g_tsave = false;
+   g_mrw = 0;
+   FieldsReset();
+  }
+
+void MenuOpen(const string m, const string by)
+  {
+   if(g_menu == m && g_mby == by)
+     {
+      MenuClose();                                          // its button again: closed
+      return;
+     }
+   MenuClose();
+   for(int i = ZN - 1; i >= 0; i--)
+      if(ZId[i] == by)
+        {
+         g_mnx = ZX[i];
+         g_mny = ZY[i] + ZH[i] + 4;
+         g_mnb = ZY[i] - 4;
+         break;
+        }
+   g_menu = m;
+   g_mby = by;
+   g_mscroll = 0;
+   g_pick = "";
+  }
+
+// one row of a menu: text on the left, a note on the right
+void MenuRow(const string id, const int x, const int y, const int w, const int h, const string txt, const bool on, const string note = "",
+             const bool tr = true, const string tip = "")
+  {
+   bool hov = g_uihover == id;
+   BtnBg(g_ui, x, y, w, h, on, hov, U_ON, 7);
+   Tx(g_ui, x + 12, y + h / 2, txt, on ? clrWhite : U_TXT, 9, false, AX_L | AY_M, tr);
+   if(note != "")
+      Tx(g_ui, x + w - 10, y + h / 2, note, on ? clrWhite : U_DIM, 8, false, AX_R | AY_M, false);
+   ZAdd(id, x, y, w, h, tip);
+  }
+
+void Menu()
+  {
+   g_mrw = 0;
+   if(g_menu == "")
+      return;
+   if(!HasSel() || g_hidden)
+     {
+      MenuClose();
+      return;
+     }
+   CDraw *d = g_d[g_sel];
+   int w = g_menu == "TPL" ? 270 : (g_menu == "QW" || g_menu == "QST" ? 160 : 260), rh = 30, h = 12;
+   int idx[];
+   int nt = 0, vis = 0, maxv = 0;
+   if(g_menu == "TPL")
+     {
+      nt = TplList(d.type, idx);
+      int fixed = 12 + 2 * rh + (g_tsave ? 36 : 0) + 9 + 9 + rh;   // save, default, name field, two dividers, export / import
+      maxv = MathMax(3, (g_h - 16 - fixed - rh) / 28);
+      g_mscroll = MathMax(0, MathMin(MathMax(0, nt - maxv), g_mscroll));
+      vis = MathMin(nt, maxv);
+      h = fixed + MathMax(1, vis) * 28 + (nt > vis ? rh : 0);
+     }
+   else if(g_menu == "QW")
+      h = 12 + 4 * rh;
+   else if(g_menu == "QST")
+      h = 12 + 3 * rh;
+   else
+      h = 16 + 22 + (g_menu == "QTXC" ? rh + 4 : 0);
+   int x = MathMax(4, MathMin(PlotW() - w - 4, g_mnx)), y = g_mny;
+   if(y + h > g_h - 4)
+      y = g_mnb - h;
+   y = MathMax(4, MathMin(g_h - h - 4, y));
+   g_mrx = x; g_mry = y; g_mrw = w; g_mrh = h;
+   Glass(g_ui, x, y, w, h, 12, true);
+   ZAdd("MNBG", x, y, w, h, "");
+   int rx = x + 6, rw = w - 12, ry = y + 6;
+   if(g_menu == "TPL")
+     {
+      MenuRow("MNSAVE", rx, ry, rw, rh - 2, "Save template as…", g_tsave);
+      ry += rh;
+      if(g_tsave)
+        {
+         string sug = d.text != "" ? d.text : TypeName(d.type) + " " + IntegerToString(TplCount(d.type) + 1);
+         Field("TPN", rx + 4, ry + 2, rw - 8, 28, sug, "Template name, then Enter (the same name replaces it)");
+         ry += 36;
+        }
+      MenuRow("MNDEF", rx, ry, rw, rh - 2, "Apply default template", false, "", true, "Back to the factory style");
+      ry += rh;
+      g_ui.Ln(rx + 4, ry + 4, rx + rw - 4, ry + 4, U_INK, 1, 0, g_dark ? 0.14 : 0.12);
+      ry += 9;
+      if(nt == 0)
+        {
+         Tx(g_ui, rx + 12, ry + 14, "No templates yet", U_DIM, 9, false, AX_L | AY_M);
+         ry += 28;
+        }
+      for(int j = g_mscroll; j < g_mscroll + vis; j++)
+        {
+         int k = idx[j];
+         string id = "MNT" + IntegerToString(k), xid = "MNX" + IntegerToString(k);
+         bool hov = g_uihover == id || g_uihover == xid;
+         BtnBg(g_ui, rx, ry, rw, 26, false, hov, U_ON, 7);
+         g_ui.Disc(rx + 14, ry + 12.5, 4.5, StyleClr(g_tpS[k]), 1.0);
+         g_ui.Ring(rx + 14, ry + 12.5, 4.5, 1.0, U_INK, 0.2);
+         Tx(g_ui, rx + 26, ry + 13, TplName(k), U_TXT, 9, false, AX_L | AY_M, false);
+         ZAdd(id, rx, ry, rw, 26, "Apply this template");
+         if(hov)
+           {
+            double cx = rx + rw - 14, cy = ry + 13;
+            bool xh = g_uihover == xid;
+            g_ui.Disc(cx, cy, 8, C'242,54,69', xh ? 1.0 : 0.75);
+            g_ui.Ln(cx - 3, cy - 3, cx + 3, cy + 3, clrWhite, 1.4);
+            g_ui.Ln(cx - 3, cy + 3, cx + 3, cy - 3, clrWhite, 1.4);
+            ZAdd(xid, (int)cx - 10, ry, 20, 26, "Delete this template");
+           }
+         else if(j < 9)
+            Tx(g_ui, rx + rw - 10, ry + 13, "Shift+" + IntegerToString(j + 1), U_DIM, 8, false, AX_R | AY_M, false);
+         ry += 28;
+        }
+      if(nt > vis)
+        {
+         int hw = (rw - 4) / 2;
+         MenuRow("MNUP", rx, ry, hw, rh - 4, "▲", false, "", false, "Up");
+         MenuRow("MNDN", rx + hw + 4, ry, hw, rh - 4, "▼", false, IntegerToString(g_mscroll + 1) + "-" + IntegerToString(g_mscroll + vis) + " / " + IntegerToString(nt),
+                 false, "Down");
+         ry += rh;
+        }
+      g_ui.Ln(rx + 4, ry + 4, rx + rw - 4, ry + 4, U_INK, 1, 0, g_dark ? 0.14 : 0.12);
+      ry += 9;
+      int hw = (rw - 4) / 2;
+      MenuRow("MNEXP", rx, ry, hw, rh - 2, "Export", false, "", true, "All templates to MQL5/Files/SlotDraw/templates.txt");
+      MenuRow("MNIMP", rx + hw + 4, ry, hw, rh - 2, "Import", false, "", true, "From MQL5/Files/SlotDraw/templates.txt (the same name is replaced)");
+     }
+   else if(g_menu == "QW")
+     {
+      for(int i = 1; i <= 4; i++)
+        {
+         string id = "W" + IntegerToString(i);
+         bool on = d.width == i, hov = g_uihover == id;
+         BtnBg(g_ui, rx, ry, rw, rh - 2, on, hov, U_ON, 7);
+         g_ui.Ln(rx + 14, ry + 14, rx + 70, ry + 14, on ? clrWhite : U_TXT, i);
+         Tx(g_ui, rx + rw - 12, ry + 14, IntegerToString(i) + "px", on ? clrWhite : U_DIM, 9, false, AX_R | AY_M, false);
+         ZAdd(id, rx, ry, rw, rh - 2, "Line width");
+         ry += rh;
+        }
+     }
+   else if(g_menu == "QST")
+     {
+      string sn[3] = {"Solid", "Dashed", "Dotted"};
+      for(int i = 0; i < 3; i++)
+        {
+         string id = "ST" + IntegerToString(i);
+         bool on = d.style == i, hov = g_uihover == id;
+         BtnBg(g_ui, rx, ry, rw, rh - 2, on, hov, U_ON, 7);
+         g_ui.Ln(rx + 14, ry + 14, rx + 64, ry + 14, on ? clrWhite : U_TXT, 2, i);
+         Tx(g_ui, rx + rw - 12, ry + 14, sn[i], on ? clrWhite : U_DIM, 9, false, AX_R | AY_M);
+         ZAdd(id, rx, ry, rw, rh - 2, "Line style");
+         ry += rh;
+        }
+     }
+   else
+     {
+      string pre = g_menu == "QCLR" ? "CLR" : (g_menu == "QFIL" ? "FIL" : "TXC");
+      color cur = pre == "CLR" ? d.clr : (pre == "FIL" ? d.fill : LabelClr(d));
+      Swatches(pre, rx + 2, ry + 2, rx + rw - 2, cur);
+      ry += 30;
+      if(pre == "TXC")
+         MenuRow("LBA", rx, ry, rw, rh - 2, "Line colour", d.tclr == clrNONE, "", true, "The text in the line's colour");
+     }
+  }
+
+// the box around a drawing on the screen (handles, or its points)
+bool DrawBox(CDraw *d, int &x0, int &y0, int &x1, int &y1)
+  {
+   int hx[], hy[];
+   int n = Handles(d, hx, hy);
+   if(n == 0)
+     {
+      ArrayResize(hx, d.N());
+      ArrayResize(hy, d.N());
+      for(int i = 0; i < d.N(); i++)
+         if(XY(d.t[i], d.p[i], hx[n], hy[n]))
+            n++;
+     }
+   if(n == 0)
+      return false;
+   x0 = x1 = hx[0];
+   y0 = y1 = hy[0];
+   for(int i = 1; i < n; i++)
+     {
+      x0 = MathMin(x0, hx[i]); x1 = MathMax(x1, hx[i]);
+      y0 = MathMin(y0, hy[i]); y1 = MathMax(y1, hy[i]);
+     }
+   return true;
+  }
+
+// one button of the quick bar; bar: the colour under it (clrNONE: none)
+void QbBtn(const string id, const int x, const int y, const int w, const string icon, const color bar, const string tip, const bool on = false)
+  {
+   bool hov = g_uihover == id, open = g_menu != "" && g_mby == id;
+   if(hov && id == "QBDEL")
+      g_ui.RRect(x, y, w, 30, 8, C'242,54,69', 0.18);
+   else
+      BtnBg(g_ui, x, y, w, 30, on || open, hov, U_ON, 8);
+   color ic = on || open ? clrWhite : (hov ? (id == "QBDEL" ? C'242,54,69' : U_TXT) : U_DIM);
+   double cy = bar != clrNONE ? y + 13.5 : y + 14.5;
+   if(icon == "TXT")
+      Tx(g_ui, x + w / 2, (int)cy, "T", ic, 11, true, AX_C | AY_M, false);
+   else if(icon != "")
+      Icon(g_ui, icon, x + (w - 1) / 2.0, cy, ic, 0.72);
+   if(bar != clrNONE)
+     {
+      g_ui.RRect(x + 8, y + 23, w - 16, 3.5, 1.5, bar, 1.0);
+      g_ui.RLine(x + 8, y + 23, w - 16, 3.5, 1.5, U_INK, 0.25, 0.25, 1);
+     }
+   ZAdd(id, x, y, w, 30, tip);
+  }
+
+// the quick bar over the selected drawing, like TradingView: templates, colours, width, style, alert, lock, delete, the card
+void QuickBar()
+  {
+   if(g_panel != 0 || !HasSel() || g_hidden || g_drag || g_new != NULL || g_tool != 0 || g_mode == 5)
+      return;
+   CDraw *d = g_d[g_sel];
+   int t = d.type;
+   if(t == T_RULER)
+      return;
+   bool fil = t == T_BOX || t == T_CHAN || t == T_GANN || t == T_FIB || t == T_FIBX || t == T_TEXT;
+   bool txt = LabelPos(t);
+   bool wid = t != T_LONG && t != T_SHORT && t != T_VP && t != T_TEXT;
+   bool sty = wid && t != T_BRUSH;
+   bool alr = t == T_TREND || t == T_HLINE || t == T_BOX || t == T_RAY;
+   string ids[10];
+   int ws[10], n = 0;
+   ids[n] = "QBTPL"; ws[n++] = 32;
+   ids[n] = "QBCLR"; ws[n++] = 32;
+   if(fil) { ids[n] = "QBFIL"; ws[n++] = 32; }
+   if(txt) { ids[n] = "QBTXC"; ws[n++] = 32; }
+   if(wid) { ids[n] = "QBW"; ws[n++] = 52; }
+   if(sty) { ids[n] = "QBST"; ws[n++] = 40; }
+   if(alr) { ids[n] = "QBALR"; ws[n++] = 32; }
+   ids[n] = "QBLCK"; ws[n++] = 32;
+   ids[n] = "QBDEL"; ws[n++] = 32;
+   ids[n] = "QBSET"; ws[n++] = 32;
+   int bw = 8 + 16, bh = 38;                                 // 1.70: 16 px for the grip
+   for(int i = 0; i < n; i++)
+      bw += ws[i] + (i > 0 ? 2 : 0);
+   int x0, y0, x1, y1;
+   if(!DrawBox(d, x0, y0, x1, y1))
+      return;
+   int x = (x0 + x1) / 2 - bw / 2, y = y0 - 18 - bh;
+   if(y < 4)
+      y = y1 + 18;
+   x = MathMax(4, MathMin(PlotW() - bw - 4, x));
+   y = MathMax(4, MathMin(g_h - bh - 4, y));
+   if(g_ch > 0 && x < g_cx + PW + 8 && x + bw > g_cx - 8 && y < g_cy + g_ch + 8 && y + bh > g_cy - 8)
+     {
+      x = g_cx + PW / 2 > PlotW() / 2 ? g_cx - bw - 10 : g_cx + PW + 10;   // clear of the card
+      x = MathMax(4, MathMin(PlotW() - bw - 4, x));
+     }
+   if(g_qbx >= 0 && g_qby >= 0)                             // 1.70: where its grip left it
+     {
+      x = MathMax(4, MathMin(PlotW() - bw - 4, g_qbx));
+      y = MathMax(4, MathMin(g_h - bh - 4, g_qby));
+     }
+   g_qbx0 = x;
+   g_qby0 = y;
+   g_qbw = bw;
+   g_qbh = bh;
+   Glass(g_ui, x, y, bw, bh, 12, true);
+   ZAdd("QBBG", x, y, bw, bh, "");
+   bool gh = g_uihover == "QBGRIP" || g_mode == 9;
+   for(int i = -1; i <= 1; i++)
+      for(int j = 0; j < 2; j++)
+         g_ui.Disc(x + 9 + j * 5, y + bh / 2.0 + i * 5, 1.4, gh ? U_TXT : U_DIM, 0.9);
+   ZAdd("QBGRIP", x, y, 18, bh, "Drag: move the bar · double click: back above the drawing");
+   int bx = x + 4 + 16, by = y + 4;
+   for(int i = 0; i < n; i++)
+     {
+      string id = ids[i];
+      if(id == "QBTPL") QbBtn(id, bx, by, ws[i], "TPLI", clrNONE, "Templates");
+      else if(id == "QBCLR") QbBtn(id, bx, by, ws[i], "PEN", d.clr, "Line colour");
+      else if(id == "QBFIL") QbBtn(id, bx, by, ws[i], "BKT", d.fill, "Fill colour");
+      else if(id == "QBTXC") QbBtn(id, bx, by, ws[i], "TXT", LabelClr(d), "Text colour");
+      else if(id == "QBW")
+        {
+         QbBtn(id, bx, by, ws[i], "", clrNONE, "Line width");
+         bool hv = g_uihover == id || g_mby == id;
+         color c = g_menu != "" && g_mby == id ? clrWhite : (hv ? U_TXT : U_DIM);
+         g_ui.Ln(bx + 8, by + 15, bx + 18, by + 15, c, MathMin(3, d.width));
+         Tx(g_ui, bx + ws[i] - 7, by + 15, IntegerToString(d.width) + "px", c, 8, false, AX_R | AY_M, false);
+        }
+      else if(id == "QBST")
+        {
+         QbBtn(id, bx, by, ws[i], "", clrNONE, "Line style");
+         color c = g_menu != "" && g_mby == id ? clrWhite : (g_uihover == id ? U_TXT : U_DIM);
+         g_ui.Ln(bx + 8, by + 15, bx + ws[i] - 8, by + 15, c, 2, d.style);
+        }
+      else if(id == "QBALR") QbBtn(id, bx, by, ws[i], "ALR", clrNONE, d.al != AL_OFF ? "Alert (on): open its settings" : "Alert: open its settings", d.al != AL_OFF);
+      else if(id == "QBLCK") QbBtn(id, bx, by, ws[i], d.lock ? "LOCK" : "UNLOCK", clrNONE, d.lock ? "Locked: click to unlock" : "Lock: it cannot be moved", d.lock);
+      else if(id == "QBDEL") QbBtn(id, bx, by, ws[i], "TRASH", clrNONE, "Delete (Delete key)");
+      else QbBtn(id, bx, by, ws[i], "GEAR", clrNONE, CardOn() ? "Hide the settings card" : "Show the settings card", CardOn());
+      bx += ws[i] + 2;
+     }
   }
 
 // ---------------- render
@@ -3716,9 +4327,13 @@ void RenderDraw()
   {
    g_back.Erase(0);
    g_front.Erase(0);
-   g_front.m_crisp = !g_halo;                               // crisp lines and text unless the halo is on
+   g_front.m_crisp = false;                                 // 1.60: always smooth; the halo switch is only the glow
    if(g_inv)
+     {
       InvChart();
+      MirDraw();                                            // 1.70: other programs' lines, boxes, texts
+      InvTrades();                                          // 1.70: positions and pending orders of this symbol
+     }
    if(!g_hidden)
      {
       AutoDraw();
@@ -3748,12 +4363,16 @@ void RenderUi()
   {
    g_ui.Erase(0);
    ZN = 0;
+   ArrayResize(g_eds, 0);
    InvBadge();
    Toolbar();
    NavButtons();
    SessionPanel();
    Card();
+   QuickBar();
    Flyout();
+   Menu();
+   FieldSweep();                                            // text fields not shown this frame go
    ToastDraw();
    g_ui.Update(false);
    string tip = "\n";
@@ -3781,6 +4400,7 @@ void Render()
       RenderDraw();
    if(g_need_u)
       RenderUi();
+   CdRun(false);                                         // 1.71: the candle countdown follows the price
    ChartRedraw();
    g_render_at = GetTickCount();
   }
@@ -3890,6 +4510,7 @@ void SaveSettings()
                                    (int)g_sb_on, (int)g_sb_s[0], (int)g_sb_s[1], (int)g_sb_s[2], g_sb_days, (int)g_sb_ext,
                                    (int)g_sp_on, (int)g_sp_fold, (int)g_sp_sec[0], (int)g_sp_sec[1], (int)g_sp_sec[2], (int)g_sp_na,
                                    (int)g_fv_on, (int)g_fv_keep, (int)MathRound(g_fv_min * 100), g_fv_look, (int)g_fv_bull, (int)g_fv_bear));
+   FileWriteString(h, StringFormat("mkt:%d,%d,%d,%d,%d,%d\r\n", g_tz, g_xcs, (int)g_mx_ln, g_mk_cm, g_mk_om, (int)g_sp_sec[3]));   // 1.80
    FileWriteString(h, "tch:" + DoubleToString(g_touch, 2) + "\r\n");
    string rc = "rc:";
    for(int i = 0; i < ArraySize(g_rc); i++)
@@ -3938,6 +4559,176 @@ void ItemsFrom(const string s)
             g_items[i] = g_items[i - 1];
          g_items[at] = IT_ALL[k];
         }
+  }
+
+// one key of a "k=v|k=v" string
+string KeyVal(const string s, const string k)
+  {
+   string kv[];
+   int n = StringSplit(s, '|', kv);
+   for(int i = 0; i < n; i++)
+      if(StringFind(kv[i], k + "=") == 0)
+         return StringSubstr(kv[i], StringLen(k) + 1);
+   return "";
+  }
+
+string TplName(const int k) { return k >= 0 && k < ArraySize(g_tpS) ? KeyVal(g_tpS[k], "nm") : ""; }
+
+// a tool's templates, A to Z (the menu, the tool lists and Shift+1..9 use this order)
+int TplList(const int t, int &idx[])
+  {
+   ArrayResize(idx, 0);
+   int n = 0;
+   for(int k = 0; k < ArraySize(g_tpT); k++)
+      if(g_tpT[k] == t)
+        {
+         ArrayResize(idx, n + 1);
+         idx[n++] = k;
+        }
+   for(int i = 1; i < n; i++)
+      for(int j = i; j > 0 && StringCompare(TplName(idx[j - 1]), TplName(idx[j]), false) > 0; j--)
+        {
+         int q = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = q;
+        }
+   return n;
+  }
+
+int TplFind(const int t, const string nm)
+  {
+   for(int k = 0; k < ArraySize(g_tpT); k++)
+      if(g_tpT[k] == t && StringCompare(TplName(k), nm, false) == 0)
+         return k;
+   return -1;
+  }
+
+// the look, the label text and the name
+string TplOf(CDraw *d, const string nm) { return DStyle(d) + "|txt=" + Clean(d.text) + "|nm=" + Clean(nm); }
+
+void TplApplyTo(CDraw *d, const int k)
+  {
+   if(k < 0 || k >= ArraySize(g_tpS))
+      return;
+   DStyleApply(d, g_tpS[k]);
+   string tx = KeyVal(g_tpS[k], "txt");
+   if(tx != "")
+      d.text = tx;                                          // a template with a label brings it; one without keeps yours
+  }
+
+// save under a name (the same name of the same tool: replaced, like TradingView)
+bool TplSaveAs(CDraw *d, string nm)
+  {
+   StringTrimLeft(nm);
+   StringTrimRight(nm);
+   nm = Clean(nm);
+   if(nm == "")
+      return false;
+   int k = TplFind(d.type, nm);
+   if(k >= 0)
+      g_tpS[k] = TplOf(d, nm);
+   else
+     {
+      if(TplCount(d.type) >= TPL_MAX)
+        {
+         Toast("Up to 50 templates per tool");
+         return false;
+        }
+      TplAdd(d.type, TplOf(d, nm));
+     }
+   SetSave();
+   Toast("Template saved");
+   return true;
+  }
+
+// the templates of the selected drawings' tool onto them
+void TplUse(const int k)
+  {
+   if(!HasSel() || k < 0 || k >= ArraySize(g_tpT))
+      return;
+   Snap();
+   for(int i = 0; i < DCount(); i++)
+      if(IsTarget(i) && g_d[i].type == g_tpT[k])
+         TplApplyTo(g_d[i], k);
+   if(SelCount() == 1)
+      Remember(g_d[g_sel]);
+   FieldsReset();
+   Changed();
+  }
+
+// Shift+1..9: a template of the selected drawing's tool (or of the tool being drawn with)
+void TplHot(const int n)
+  {
+   bool next = g_tool > 0 && g_new == NULL;                 // a tool picked: its next drawing; else the selected drawing
+   int t = next ? g_tool : (HasSel() && g_new == NULL ? g_d[g_sel].type : 0);
+   if(t <= 0)
+     {
+      Toast("Select a drawing or pick a tool first");
+      return;
+     }
+   int idx[];
+   if(n >= TplList(t, idx))
+     {
+      Toast("No template with that number for this tool");
+      return;
+     }
+   if(next)
+      g_tpend = idx[n];
+   else
+      TplUse(idx[n]);
+   Toast(TypeName(t) + " · " + TplName(idx[n]));
+  }
+
+// all templates to a file (another computer: copy it there and import)
+string TplFile() { return "SlotDraw\\templates.txt"; }
+
+void TplExport()
+  {
+   FolderCreate("SlotDraw");
+   int h = FileOpen(TplFile(), FILE_WRITE | FILE_TXT | FILE_UNICODE);
+   if(h == INVALID_HANDLE)
+     {
+      Toast("The file could not be written");
+      return;
+     }
+   for(int k = 0; k < ArraySize(g_tpT); k++)
+      FileWriteString(h, "tpl:" + IntegerToString(g_tpT[k]) + ":" + g_tpS[k] + "\r\n");
+   FileClose(h);
+   Toast("Templates saved: MQL5/Files/SlotDraw/templates.txt");
+  }
+
+void TplImport()
+  {
+   int h = FileOpen(TplFile(), FILE_READ | FILE_TXT | FILE_UNICODE);
+   if(h == INVALID_HANDLE)
+     {
+      Toast("Put templates.txt in MQL5/Files/SlotDraw first");
+      return;
+     }
+   int c = 0;
+   while(!FileIsEnding(h))
+     {
+      string ln = FileReadString(h);
+      StringTrimRight(ln);
+      if(StringFind(ln, "tpl:") != 0)
+         continue;
+      int a = StringFind(ln, ":", 4);
+      if(a < 0)
+         continue;
+      int t = (int)StringToInteger(StringSubstr(ln, 4, a - 4));
+      string st = StringSubstr(ln, a + 1), nm = KeyVal(st, "nm");
+      if(t < 1 || t > T_LAST || nm == "")
+         continue;
+      int k = TplFind(t, nm);
+      if(k >= 0)
+         g_tpS[k] = st;
+      else if(TplCount(t) < TPL_MAX)
+         TplAdd(t, st);
+      else
+         continue;
+      c++;
+     }
+   FileClose(h);
+   SetSave();
+   Toast("Templates imported: " + IntegerToString(c));
   }
 
 void TplAdd(const int t, const string s)
@@ -4022,6 +4813,12 @@ bool LoadSettings()
          g_fv_min = MathMax(1, (int)StringToInteger(v[20])) / 100.0; g_fv_look = MathMax(50, MathMin(5000, (int)StringToInteger(v[21])));
          g_fv_bull = (color)StringToInteger(v[22]); g_fv_bear = (color)StringToInteger(v[23]);
         }
+      else if(StringFind(ln, "mkt:") == 0 && StringSplit(StringSubstr(ln, 4), ',', v) >= 6)
+        {
+         g_tz = MathMax(0, MathMin(TZ_N - 1, (int)StringToInteger(v[0]))); g_xcs = (int)StringToInteger(v[1]) & 15; g_mx_ln = v[2] == "1";
+         g_mk_cm = MathMax(0, MathMin(240, (int)StringToInteger(v[3]))); g_mk_om = MathMax(0, MathMin(240, (int)StringToInteger(v[4])));
+         g_sp_sec[3] = v[5] == "1";
+        }
       else if(StringFind(ln, "tch:") == 0)
          g_touch = MathMax(0.0, StringToDouble(StringSubstr(ln, 4)));
       else if(StringFind(ln, "rc:") == 0)
@@ -4053,11 +4850,27 @@ bool LoadSettings()
         }
      }
    FileClose(h);
+   for(int k = 0; k < ArraySize(g_tpT); k++)              // templates from before 1.60: "Template 1", "Template 2" ...
+      if(KeyVal(g_tpS[k], "nm") == "")
+        {
+         int c = 0;
+         for(int j = 0; j <= k; j++)
+            if(g_tpT[j] == g_tpT[k])
+               c++;
+         g_tpS[k] += "|nm=Template " + IntegerToString(c);
+        }
    return true;
   }
 
 // the style each tool starts with
 CDraw *Factory(const int t)
+  {
+   CDraw *f = FactoryRaw(t);
+   DFix(f);
+   return f;
+  }
+
+CDraw *FactoryRaw(const int t)
   {
    CDraw *d = new CDraw();
    d.type = t;
@@ -4087,6 +4900,8 @@ CDraw *NewDraw(const int type)
       d.clr = C'19,23,34';
    if(type == T_TEXT)
       d.text = LangTrPlain("Text");
+   if(g_tpend >= 0 && g_tpend < ArraySize(g_tpT) && g_tpT[g_tpend] == type)
+      TplApplyTo(d, g_tpend);                               // picked from the tool list or with Shift+1..9
    return d;
   }
 
@@ -4189,18 +5004,22 @@ void Finish()
      {
       delete d;
       g_tool = 0;
+      g_tpend = -1;
       Need();
       return;
      }
    Snap();
    DAdd(d);
    g_tool = 0;
+   g_tpend = -1;                                            // a template from the tool list is for one drawing
    if(d.type == T_RULER)
      {
       Need();                                               // a measure: no card (click it to keep it)
       return;
      }
    SelectOnly(DCount() - 1);
+   if(d.type == T_TEXT)
+      CardOpen();                                           // 1.70: its text is typed on the card
    Changed();
   }
 
@@ -4217,6 +5036,7 @@ void Cancel()
       g_new = NULL;
      }
    g_tool = 0;
+   g_tpend = -1;
    g_brushing = false;
    Need();
   }
@@ -4306,7 +5126,7 @@ color PickCur()
    if(!HasSel())
       return clrWhite;
    CDraw *d = g_d[g_sel];
-   return g_pick == "FIL" ? d.fill : (g_pick == "DCL" ? d.dclr : d.clr);
+   return g_pick == "FIL" ? d.fill : (g_pick == "DCL" ? d.dclr : (g_pick == "TXC" ? LabelClr(d) : d.clr));
   }
 
 void PickApply(const color c)
@@ -4317,6 +5137,7 @@ void PickApply(const color c)
          continue;
       if(g_pick == "FIL") { g_d[i].fill = c; if(g_d[i].op == 0) g_d[i].op = 20; }
       else if(g_pick == "DCL") g_d[i].dclr = c;
+      else if(g_pick == "TXC") g_d[i].tclr = c;
       else g_d[i].clr = c;
      }
    Need();
@@ -4414,6 +5235,11 @@ void Press(const int mx, const int my)
    g_lpy = my;
    int zi = ZIndex(mx, my);
    string zid = zi >= 0 ? ZId[zi] : "";
+   if(g_menu != "" && !InMenu(mx, my) && zid != g_mby)
+     {
+      MenuClose();                                          // a press anywhere else closes a menu
+      g_need_u = true;
+     }
    if(g_fly >= 0 && StringFind(zid, "FLY") != 0 && StringFind(zid, "CHV") != 0)
      {
       g_fly = -1;                                           // a press anywhere else closes a tool group's list
@@ -4435,13 +5261,6 @@ void Press(const int mx, const int my)
       g_zpy = my;
       g_zmoved = false;
       g_mode = 0;
-      return;
-     }
-   if(g_inv)                                                // view only: a press moves the chart
-     {
-      DropRulers();
-      if(g_nav)
-         PanStart(mx, my);
       return;
      }
    datetime t;
@@ -4548,6 +5367,12 @@ void Drag(const int mx, const int my)
             g_offx = g_zpx - g_sprx;
             g_offy = g_zpy - g_spry;
            }
+         else if(g_zdown == "QBGRIP")                       // 1.70: the quick bar
+           {
+            g_mode = 9;
+            g_offx = g_zpx - g_qbx0;
+            g_offy = g_zpy - g_qby0;
+           }
          else if(ItemIndex(g_zdown) >= 0)
            {
             g_mode = 2;
@@ -4576,6 +5401,12 @@ void Drag(const int mx, const int my)
         {
          g_spx = mx - g_offx;
          g_spy = my - g_offy;
+         g_need_u = true;
+        }
+      else if(g_mode == 9)
+        {
+         g_qbx = MathMax(4, MathMin(PlotW() - g_qbw - 4, mx - g_offx));
+         g_qby = MathMax(4, MathMin(g_h - g_qbh - 4, my - g_offy));
          g_need_u = true;
         }
       return;
@@ -4743,6 +5574,11 @@ void Release(const int mx, const int my)
          GlobalVariableSet("SD_SPX", g_spx);
          GlobalVariableSet("SD_SPY", g_spy);
         }
+      else if(mode == 9)
+        {
+         GlobalVariableSet("SD_QBX", g_qbx);                 // the quick bar stays there (every drawing, next start too)
+         GlobalVariableSet("SD_QBY", g_qby);
+        }
       else if(mode == 2)
         {
          MoveItem(id, g_ins);
@@ -4752,7 +5588,13 @@ void Release(const int mx, const int my)
         {
          int zi = ZIndex(mx, my);
          if(zi >= 0 && ZId[zi] == id)
+           {
+            bool inm = InMenu(mx, my);
+            g_mkeep = false;
             Ui(id);
+            if(inm && !g_mkeep)
+               MenuClose();                                 // a menu row did its work
+           }
         }
       Need();
       return;
@@ -4798,7 +5640,7 @@ void Hover(const int mx, const int my)
    if(zi >= 0)
       zh = ZId[zi];
    int hd = -1;
-   int hv = zi >= 0 || g_inv ? -1 : HitTest(mx, my, hd);
+   int hv = zi >= 0 ? -1 : HitTest(mx, my, hd);
    if(zh != g_uihover)
      {
       g_uihover = zh;
@@ -4863,11 +5705,6 @@ int CopySel()
 
 void Paste()
   {
-   if(g_inv)
-     {
-      Toast("Drawing is off on the inverted chart (Shift+I to go back)");
-      return;
-     }
    int h = FileOpen(ClipFile(), FILE_READ | FILE_TXT | FILE_UNICODE);
    if(h == INVALID_HANDLE)
      {
@@ -5218,7 +6055,6 @@ void InvSet(const bool on)
    if(on)
      {
       Cancel();
-      SelectOnly(-1);
       g_fly = -1;
       if(g_panel == 0)
          FieldsReset();
@@ -5226,13 +6062,14 @@ void InvSet(const bool on)
       GlobalVariableSet(InvKey("on"), 1);
       g_inv = true;
       InvApply();
-      Toast("Inverted chart: view only · Shift+I or Esc to go back");
+      Toast("Inverted chart · Shift+I or Esc to go back");
      }
    else
      {
       g_inv = false;
       InvRestore();
       InvForget();
+      MirShow();                                            // 1.70: other programs' objects as they were
       Toast("Chart back to normal");
      }
    FoScan();
@@ -5403,23 +6240,33 @@ bool TradesHere()
    return false;
   }
 
-// "Inverted chart · view only" at the top: a click ends it; notes on what is not upside down
+// "Inverted chart" at the top: a click ends it; notes on what is not upside down (1.70)
 void InvBadge()
   {
    if(!g_inv)
       return;
-   string t = "Inverted chart · view only";
+   string t = "Inverted chart";
    string notes[];
    int nn = 0;
+   if(ArraySize(g_mh_nm) > 0)
+     {
+      ArrayResize(notes, nn + 1);
+      notes[nn++] = "Other programs' lines: upside down, view only";
+     }
    if(g_fo_lines > 0)
      {
       ArrayResize(notes, nn + 1);
-      notes[nn++] = "Other programs' lines are not inverted";
+      notes[nn++] = "Some objects of other programs are not inverted";
+     }
+   if(ChartIndicatorsTotal(0, 0) > 1)
+     {
+      ArrayResize(notes, nn + 1);
+      notes[nn++] = "Indicators on the price chart are not inverted";
      }
    if(g_ivo[10] != 0 && TradesHere())
      {
       ArrayResize(notes, nn + 1);
-      notes[nn++] = "Trade levels hidden while inverted";
+      notes[nn++] = "Trade levels: upside down, view only";
      }
    int w = TW(t, 9, true) + 44;
    for(int i = 0; i < nn; i++)
@@ -5434,6 +6281,882 @@ void InvBadge()
    for(int i = 0; i < nn; i++)
       Tx(g_ui, x + 14, y + 33 + i * 17, notes[i], C'255,152,0', 8, false, AX_L | AY_M);
    ZAdd("INVX", x, y, w, h, "Back to the normal chart (Shift+I / Esc)");
+  }
+
+// ---------------- 1.71: the candle countdown, like TradingView: the time left until this candle closes, next to the price.
+// It is display only and has a small layer of its own, drawn again only when its text or place changes (once a second).
+// when this candle closes: the next bar's open time (a month: the first day of the next month)
+datetime CdClose()
+  {
+   datetime t0 = iTime(_Symbol, _Period, 0);
+   if(t0 <= 0)
+      return 0;
+   if(_Period != PERIOD_MN1)
+      return t0 + PeriodSeconds();
+   MqlDateTime m;
+   TimeToStruct(t0, m);
+   m.day = 1;
+   m.hour = 0;
+   m.min = 0;
+   m.sec = 0;
+   m.mon++;
+   if(m.mon > 12)
+     {
+      m.mon = 1;
+      m.year++;
+     }
+   return StructToTime(m);
+  }
+
+// the market is open now by the symbol's trading hours (a symbol without any counts as always open)
+bool CdOpen(const datetime now)
+  {
+   MkCache(now);
+   return !g_mk_ok || g_mk_open;
+  }
+
+// 02:41 · 1:02:41 · 3d 05:12
+string CdText(const int r)
+  {
+   if(r >= 86400)
+      return StringFormat("%dd %02d:%02d", r / 86400, (r % 86400) / 3600, (r % 3600) / 60);
+   if(r >= 3600)
+      return StringFormat("%d:%02d:%02d", r / 3600, (r % 3600) / 60, r % 60);
+   return StringFormat("%02d:%02d", r / 60, r % 60);
+  }
+
+// normal chart: a tag at the Bid's height at the right edge, next to MetaTrader's own price label (an indicator cannot
+// draw on MetaTrader's price scale). Inverted chart: on Slot Draw's own price scale, under its price label (above it
+// when the Ask line is shown). Hidden when switched off, outside the trading sessions, or when no new candle came.
+void CdRun(const bool redraw = true)
+  {
+   string nm = SD + "CD";
+   if(!g_ok || ObjectFind(0, nm) < 0)
+      return;
+   string txt = "";
+   int x = 0, y = 0, w = 0, h = 16;
+   bool inv = g_inv && g_psw > 20;
+   color bg = (color)ChartGetInteger(0, CHART_COLOR_BID);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   string num = "";
+   if(g_cd && bid > 0)
+     {
+      datetime now = TimeTradeServer(), t0 = iTime(_Symbol, _Period, 0), tc = CdClose();
+      long r = (long)(tc - now);
+      if(!CdOpen(now))
+        {
+         if(g_mk_chg > now)                                 // 1.80: the market is closed: the time until it opens, in grey
+           {
+            num = CdText((int)(g_mk_chg - now));
+            txt = LangTrPlain("Market closed") + "  " + num;
+            bg = C'120,123,134';
+           }
+        }
+      else if(t0 > 0 && tc > t0 && r > 0)
+         txt = CdText((int)MathMin(r, (long)(tc - t0)));
+     }
+   if(txt != "" && inv)
+     {
+      int tw0 = 0, th0 = 0;
+      g_cdc.Measure(txt, g_font, 8, FW_NORMAL, tw0, th0);
+      if(num != "" && tw0 + 10 > g_psw)
+         txt = num;                                         // the price scale is narrow: the time only
+      int by = InvY(bid);
+      w = g_psw;
+      x = PlotW();
+      y = g_ivo[7] == 0 ? by - h / 2 : (g_ivo[8] != 0 ? by - 9 - h : by + 9);
+     }
+   else if(txt != "")
+     {
+      int xx = 0, yy = 0, tw = 0, th = 0;
+      if(!ChartTimePriceToXY(0, 0, iTime(_Symbol, _Period, 0), bid, xx, yy))
+         txt = "";
+      g_cdc.Measure(txt, g_fontb, 8, g_fbw, tw, th);
+      w = tw + 12;                                          // the tag (text + 10) and a pixel around it
+      h = 18;
+      yy = MathMax(9, MathMin(g_h - 9, yy));
+      x = TagX(yy) - w + 1;
+      y = yy - h / 2;
+     }
+   if(txt != "")
+     {
+      x = MathMax(0, x);
+      y = MathMax(0, MathMin(g_h - h, y));
+     }
+   string sig = txt + "|" + IntegerToString(x) + "|" + IntegerToString(y) + "|" + IntegerToString(w) + "|" +
+                IntegerToString(h) + "|" + IntegerToString(bg) + "|" + (inv ? "i" : "n") + "|" + g_fontb;
+   if(sig == g_cd_sig)
+      return;
+   g_cd_sig = sig;
+   g_cdc.Erase(0);
+   if(txt != "")
+     {
+      if(w != g_cdc.Width() || h != g_cdc.Height())
+        {
+         g_cdc.Resize(w, h);
+         g_cdc.Erase(0);
+        }
+      ObjectSetInteger(0, nm, OBJPROP_XDISTANCE, x);
+      ObjectSetInteger(0, nm, OBJPROP_YDISTANCE, y);
+      if(inv)
+        {
+         g_cdc.Box(0, 0, w - 1, h - 1, bg, 1);
+         Tx(g_cdc, 5, h / 2, txt, Lum(bg) > 150 ? C'15,20,30' : clrWhite, 8, false, AX_L | AY_M, false);
+        }
+      else
+         Tag(g_cdc, 1, 1, txt, bg, AX_L | AY_T, 8);
+     }
+   g_cdc.Update(false);
+   if(redraw)
+      ChartRedraw();
+  }
+
+// ---------------- 1.80: market hours. The symbol's trading hours (the broker's), the main exchanges' official hours with
+// their own daylight saving, holidays from MetaTrader's calendar; shown in the time zone the user picks (Auto card, Market).
+// Display and alerts only.
+datetime Ymd(const int y, const int mo, const int d)
+  {
+   MqlDateTime m;
+   ZeroMemory(m);
+   m.year = y;
+   m.mon = mo;
+   m.day = d;
+   return StructToTime(m);
+  }
+
+// the day of the n-th Sunday of a month (n = -1: the last one)
+int SunDay(const int y, const int mo, const int n)
+  {
+   MqlDateTime q;
+   TimeToStruct(Ymd(y, mo, 1), q);
+   int d = 1 + (7 - q.day_of_week) % 7;
+   if(n > 0)
+      return d + 7 * (n - 1);
+   int dim = (int)((Ymd(mo == 12 ? y + 1 : y, mo == 12 ? 1 : mo + 1, 1) - Ymd(y, mo, 1)) / 86400);
+   while(d + 7 <= dim)
+      d += 7;
+   return d;
+  }
+
+// daylight saving at this UTC moment: rule 1 US, 2 Europe, 3 Australia; b = the zone's standard offset in minutes
+bool DstOn(const int rule, const int b, const datetime u)
+  {
+   if(rule == 0)
+      return false;
+   MqlDateTime m;
+   TimeToStruct(u, m);
+   int y = m.year;
+   long t = (long)u;
+   if(rule == 1)                                           // 2nd Sunday of March 02:00 to 1st Sunday of November 02:00, local
+      return t >= (long)Ymd(y, 3, SunDay(y, 3, 2)) + (120 - b) * 60 && t < (long)Ymd(y, 11, SunDay(y, 11, 1)) + (60 - b) * 60;
+   if(rule == 2)                                           // last Sunday of March to last Sunday of October, 01:00 UTC
+      return t >= (long)Ymd(y, 3, SunDay(y, 3, -1)) + 3600 && t < (long)Ymd(y, 10, SunDay(y, 10, -1)) + 3600;
+   // the south: from the 1st Sunday of October 02:00 to the 1st Sunday of April 03:00 (summer time), local
+   return t < (long)Ymd(y, 4, SunDay(y, 4, 1)) + (120 - b) * 60 || t >= (long)Ymd(y, 10, SunDay(y, 10, 1)) + (120 - b) * 60;
+  }
+
+// a zone's offset from UTC in seconds at this UTC moment
+long TzOff(const int z, const datetime u) { return (long)(TZ_B[z] + (DstOn(TZ_R[z], TZ_B[z], u) ? 60 : 0)) * 60; }
+
+// the broker's server time minus UTC, in seconds (rounded to 15 minutes)
+long SrvOff() { return (long)MathRound((double)((long)TimeTradeServer() - (long)TimeGMT()) / 900.0) * 900; }
+
+// a server time in the chosen time zone
+datetime ShowT(const datetime srv)
+  {
+   if(g_tz <= 0 || g_tz >= TZ_N)
+      return srv;
+   long u = (long)srv - SrvOff();
+   if(g_tz == 1)
+      return (datetime)(u - (long)TimeGMTOffset());       // this computer's clock (TimeGMTOffset = GMT - local)
+   return (datetime)(u + TzOff(g_tz, (datetime)u));
+  }
+
+string ShowHm(const datetime srv) { return TimeToString(ShowT(srv), TIME_MINUTES); }
+
+// minutes of the server day (the session inputs) in the chosen time zone
+string SesHm(const datetime day0, const int m) { return g_tz == 0 ? Hhmm(m) : ShowHm(day0 + m * 60); }
+
+string OffStr(const long sec)
+  {
+   long a = sec < 0 ? -sec : sec, m = a / 60;
+   string t = (sec < 0 ? "-" : "+") + IntegerToString(m / 60);
+   if(m % 60 != 0)
+      t += ":" + StringFormat("%02d", (int)(m % 60));
+   return t;
+  }
+
+// "Tehran (UTC+3:30)"
+string TzLabel()
+  {
+   string nm = LangTrPlain(TZ_NM[g_tz]);
+   if(g_tz == 2)
+      return nm;
+   long o = g_tz == 0 ? SrvOff() : (g_tz == 1 ? -(long)TimeGMTOffset() : TzOff(g_tz, TimeGMT()));
+   return nm + " (UTC" + OffStr(o) + ")";
+  }
+
+// "23:00" today, "tomorrow 01:05", else "Monday 01:05" (days of the chosen time zone)
+string WhenStr(const datetime srv, const datetime now)
+  {
+   string dn[7] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+   datetime a = ShowT(srv), b = ShowT(now);
+   long da = (long)a / 86400, db = (long)b / 86400;
+   if(da == db)
+      return TimeToString(a, TIME_MINUTES);
+   if(da == db + 1)
+      return LangTrPlain("tomorrow") + " " + TimeToString(a, TIME_MINUTES);
+   MqlDateTime m;
+   TimeToStruct(a, m);
+   return LangTrPlain(dn[m.day_of_week]) + " " + TimeToString(a, TIME_MINUTES);
+  }
+
+// the symbol's trading hours from the broker, merged over ten days: open now, and when that changes (0: not within them).
+// Computed again after a minute or when the change is reached.
+void MkCache(const datetime now)
+  {
+   if(g_mk_at > 0 && now >= g_mk_at && now - g_mk_at < 60 && (g_mk_chg == 0 || now < g_mk_chg))
+      return;
+   g_mk_at = now;
+   g_mk_ok = false;
+   g_mk_open = true;
+   g_mk_chg = 0;
+   datetime A[], B[];
+   int n = 0;
+   long day0 = (long)now - (long)now % 86400;
+   for(int k = -1; k <= 8; k++)
+     {
+      long d0 = day0 + k * 86400;
+      MqlDateTime m;
+      TimeToStruct((datetime)d0, m);
+      datetime a = 0, b = 0;
+      for(uint i = 0; i < 16; i++)
+        {
+         if(!SymbolInfoSessionTrade(_Symbol, (ENUM_DAY_OF_WEEK)m.day_of_week, i, a, b))
+            break;
+         long f = (long)a % 86400, t = (long)b;
+         if(t <= f)
+            t += 86400;
+         datetime s0 = (datetime)(d0 + f), e0 = (datetime)(d0 + t);
+         if(n > 0 && (long)s0 <= (long)B[n - 1] + 120)      // a minute between two days is no break
+           {
+            if(e0 > B[n - 1])
+               B[n - 1] = e0;
+            continue;
+           }
+         ArrayResize(A, n + 1);
+         ArrayResize(B, n + 1);
+         A[n] = s0;
+         B[n] = e0;
+         n++;
+        }
+     }
+   if(n == 0)
+      return;                                              // the broker gives no trading hours: always open
+   g_mk_ok = true;
+   long end = day0 + 9 * 86400 - 120;
+   for(int i = 0; i < n; i++)
+     {
+      if(now >= A[i] && now < B[i])
+        {
+         g_mk_chg = (long)B[i] >= end ? 0 : B[i];
+         return;
+        }
+      if(A[i] > now)
+        {
+         g_mk_open = false;
+         g_mk_chg = A[i];
+         return;
+        }
+     }
+   g_mk_open = false;
+  }
+
+// a local time of an exchange's zone as server time
+datetime XcSrv(const int z, const long loc, const long so)
+  {
+   long u = loc - TZ_B[z] * 60;
+   u = loc - TzOff(z, (datetime)u);
+   return (datetime)(u + so);
+  }
+
+// one exchange's trading days (Monday to Friday, official hours) as server times, from 'back' days before to 'fwd' after
+void XcList(const int e, const datetime now, const int back, const int fwd, datetime &A[], datetime &B[])
+  {
+   ArrayResize(A, 0);
+   ArrayResize(B, 0);
+   int z = XC_Z[e];
+   long so = SrvOff(), u0 = (long)now - so, l0 = u0 + TzOff(z, (datetime)u0), d0 = l0 - l0 % 86400;
+   for(int k = -back; k <= fwd; k++)
+     {
+      long d = d0 + k * 86400;
+      MqlDateTime m;
+      TimeToStruct((datetime)d, m);
+      if(m.day_of_week == 0 || m.day_of_week == 6)
+         continue;
+      int n = ArraySize(A);
+      ArrayResize(A, n + 1);
+      ArrayResize(B, n + 1);
+      A[n] = XcSrv(z, d + XC_A[e] * 60, so);
+      B[n] = XcSrv(z, d + XC_B[e] * 60, so);
+     }
+  }
+
+// the exchange's session now or next: open a, close b; true = open now
+bool XcNow(const int e, const datetime now, datetime &a, datetime &b)
+  {
+   datetime A[], B[];
+   XcList(e, now, 1, 8, A, B);
+   a = 0;
+   b = 0;
+   for(int i = 0; i < ArraySize(A); i++)
+     {
+      if(now >= A[i] && now < B[i]) { a = A[i]; b = B[i]; return true; }
+      if(A[i] > now) { a = A[i]; b = B[i]; return false; }
+     }
+   return false;
+  }
+
+// holidays today and tomorrow (server days) in MetaTrader's calendar: the shown exchanges' countries and the symbol's currency
+void HolBuild()
+  {
+   g_hol_at = GetTickCount();
+   ArrayResize(g_hol, 0);
+   string cur = SymbolInfoString(_Symbol, SYMBOL_CURRENCY_PROFIT), cc[4] = {"AU", "JP", "GB", "US"};
+   datetime now = TimeTradeServer(), day0 = now - now % 86400;
+   MqlCalendarValue v[];
+   if(!CalendarValueHistory(v, day0, day0 + 2 * 86400 - 1))
+      return;
+   for(int i = 0; i < ArraySize(v); i++)
+     {
+      MqlCalendarEvent ev;
+      if(!CalendarEventById(v[i].event_id, ev) || ev.type != CALENDAR_TYPE_HOLIDAY)
+         continue;
+      MqlCalendarCountry c;
+      if(!CalendarCountryById(ev.country_id, c))
+         continue;
+      bool want = c.currency == cur;
+      for(int e = 0; e < 4 && !want; e++)
+         want = (g_xcs & (1 << e)) != 0 && c.code == cc[e];
+      if(!want)
+         continue;
+      string ln = LangTrPlain(v[i].time < day0 + 86400 ? "Holiday today" : "Holiday tomorrow") + ": " + c.code + "  ·  " + ev.name;
+      bool dup = false;
+      for(int k = 0; k < ArraySize(g_hol) && !dup; k++)
+         dup = g_hol[k] == ln;
+      if(dup)
+         continue;
+      int n = ArraySize(g_hol);
+      ArrayResize(g_hol, n + 1);
+      g_hol[n] = ln;
+     }
+  }
+
+// the session panel's market section: this symbol, today's trading hours, holidays, the shown exchanges
+void MkLines()
+  {
+   datetime now = TimeTradeServer();
+   MkCache(now);
+   if(!g_mk_ok)
+      SpLine(3, _Symbol + "  ·  " + LangTrPlain("Trading hours: not given by the broker"), U_DIM);
+   else if(g_mk_open)
+      SpLine(3, _Symbol + "  ·  " + LangTrPlain("Market open") +
+             (g_mk_chg > 0 ? "  ·  " + LangTrPlain("closes at") + " " + WhenStr(g_mk_chg, now) + " (" + Span(g_mk_chg - now) + ")" : ""),
+             C'38,166,154');
+   else
+      SpLine(3, _Symbol + "  ·  " + LangTrPlain("Market closed") +
+             (g_mk_chg > 0 ? "  ·  " + LangTrPlain("opens in") + " " + Span(g_mk_chg - now) + " (" + WhenStr(g_mk_chg, now) + ")" : ""),
+             C'242,54,69');
+   if(g_mk_ok)
+     {
+      long day0 = (long)now - (long)now % 86400;
+      MqlDateTime m;
+      TimeToStruct(now, m);
+      string hrs = "";
+      datetime a = 0, b = 0;
+      for(uint i = 0; i < 16; i++)
+        {
+         if(!SymbolInfoSessionTrade(_Symbol, (ENUM_DAY_OF_WEEK)m.day_of_week, i, a, b))
+            break;
+         long f = (long)a % 86400, t = (long)b;
+         if(t <= f)
+            t += 86400;
+         hrs += (hrs != "" ? ", " : "") + ShowHm((datetime)(day0 + f)) + "–" + ShowHm((datetime)(day0 + t));
+        }
+      SpLine(3, LangTrPlain("Trading hours today") + ": " + (hrs != "" ? hrs : LangTrPlain("none")), U_DIM);
+     }
+   for(int i = 0; i < ArraySize(g_hol); i++)
+      SpLine(3, g_hol[i], C'255,152,0');
+   for(int e = 0; e < 4; e++)
+     {
+      if((g_xcs & (1 << e)) == 0)
+         continue;
+      datetime a, b;
+      bool on = XcNow(e, now, a, b);
+      if(a == 0)
+         continue;
+      string ln = LangTrPlain(XC_NM[e]) + " ";
+      if(on)
+         ln += ShowHm(a) + "–" + ShowHm(b) + "  ·  " + LangTrPlain("is open") + "  ·  " + LangTrPlain("closes in") + " " + Span(b - now);
+      else
+         ln += WhenStr(a, now) + "–" + ShowHm(b) + "  ·  " + LangTrPlain("opens in") + " " + Span(a - now);
+      SpLine(3, ln, on ? XC_C[e] : U_DIM);
+     }
+  }
+
+// the exchanges' opens and closes of the last ten days for the chart lines
+void XlBuild()
+  {
+   ArrayResize(g_xlT, 0);
+   ArrayResize(g_xlE, 0);
+   ArrayResize(g_xlO, 0);
+   if(!g_mx_ln)
+      return;
+   datetime now = TimeTradeServer();
+   for(int e = 0; e < 4; e++)
+     {
+      if((g_xcs & (1 << e)) == 0)
+         continue;
+      datetime A[], B[];
+      XcList(e, now, 10, 1, A, B);
+      for(int i = 0; i < ArraySize(A); i++)
+         for(int o = 0; o < 2; o++)
+           {
+            int n = ArraySize(g_xlT);
+            ArrayResize(g_xlT, n + 1);
+            ArrayResize(g_xlE, n + 1);
+            ArrayResize(g_xlO, n + 1);
+            g_xlT[n] = o == 0 ? A[i] : B[i];
+            g_xlE[n] = e;
+            g_xlO[n] = o == 0;
+           }
+     }
+  }
+
+// an alert before the symbol's market closes (one chart per symbol) and before a shown exchange opens (one chart in all)
+void MkAlerts()
+  {
+   datetime now = TimeTradeServer();
+   if(g_mk_cm > 0)
+     {
+      MkCache(now);
+      if(g_mk_ok && g_mk_open && g_mk_chg > now && g_mk_chg - now <= g_mk_cm * 60 && g_mk_said != g_mk_chg && AlertOwner())
+        {
+         g_mk_said = g_mk_chg;
+         Notify("Market hours", "Market closes soon", "the market closes soon", ShowHm(g_mk_chg) + " (" + Span(g_mk_chg - now) + ")", "");
+        }
+     }
+   if(g_mk_om <= 0)
+      return;
+   for(int e = 0; e < 4; e++)
+     {
+      if((g_xcs & (1 << e)) == 0)
+         continue;
+      datetime a, b;
+      if(XcNow(e, now, a, b) || a <= now || a - now > g_mk_om * 60)
+         continue;
+      string key = "SD_XO_" + IntegerToString(e);                // one alert for every chart and symbol
+      if(!GlobalVariableCheck(key))
+         GlobalVariableSet(key, 0);
+      double last = GlobalVariableGet(key);
+      if(last >= (double)a || !GlobalVariableSetOnCondition(key, (double)a, last))
+         continue;
+      Notify("Market hours", "Exchange opens soon", XC_NM[e] + " opens soon", ShowHm(a) + " (" + Span(a - now) + ")", "");
+     }
+  }
+
+// ---------------- 1.70: the card is closed by default; the quick bar's gear opens it for the selected drawing
+bool CardOn() { return HasSel() && g_card_for != NULL && g_card_for == g_d[g_sel]; }
+void CardOpen() { if(HasSel()) g_card_for = g_d[g_sel]; }
+void CardClose() { g_card_for = NULL; }
+
+// ---------------- 1.70: other programs' price objects on the inverted chart. Only their visibility (OBJPROP_TIMEFRAMES)
+// is changed, and put back when the inverted chart ends; their prices, times, colours and texts are never touched.
+bool MirType(const ENUM_OBJECT ty)
+  {
+   return ty == OBJ_HLINE || ty == OBJ_TREND || ty == OBJ_ARROWED_LINE || ty == OBJ_TRENDBYANGLE || ty == OBJ_RECTANGLE ||
+          ty == OBJ_TRIANGLE || ty == OBJ_TEXT || ty == OBJ_ARROW_RIGHT_PRICE || ty == OBJ_ARROW_LEFT_PRICE ||
+          ty == OBJ_ARROW_BUY || ty == OBJ_ARROW_SELL || ty == OBJ_ARROW;
+  }
+
+// this timeframe as an OBJPROP_TIMEFRAMES flag
+long TfFlag()
+  {
+   switch(_Period)
+     {
+      case PERIOD_M1: return OBJ_PERIOD_M1;   case PERIOD_M2: return OBJ_PERIOD_M2;   case PERIOD_M3: return OBJ_PERIOD_M3;
+      case PERIOD_M4: return OBJ_PERIOD_M4;   case PERIOD_M5: return OBJ_PERIOD_M5;   case PERIOD_M6: return OBJ_PERIOD_M6;
+      case PERIOD_M10: return OBJ_PERIOD_M10; case PERIOD_M12: return OBJ_PERIOD_M12; case PERIOD_M15: return OBJ_PERIOD_M15;
+      case PERIOD_M20: return OBJ_PERIOD_M20; case PERIOD_M30: return OBJ_PERIOD_M30; case PERIOD_H1: return OBJ_PERIOD_H1;
+      case PERIOD_H2: return OBJ_PERIOD_H2;   case PERIOD_H3: return OBJ_PERIOD_H3;   case PERIOD_H4: return OBJ_PERIOD_H4;
+      case PERIOD_H6: return OBJ_PERIOD_H6;   case PERIOD_H8: return OBJ_PERIOD_H8;   case PERIOD_H12: return OBJ_PERIOD_H12;
+      case PERIOD_D1: return OBJ_PERIOD_D1;   case PERIOD_W1: return OBJ_PERIOD_W1;   case PERIOD_MN1: return OBJ_PERIOD_MN1;
+     }
+   return OBJ_ALL_PERIODS;
+  }
+
+bool TfShows(const long v) { return v == OBJ_ALL_PERIODS || (v & TfFlag()) != 0; }
+
+string MirFile() { return "SlotDraw\\inv_hidden.txt"; }
+
+int MirIndex(const string nm)
+  {
+   for(int i = ArraySize(g_mh_nm) - 1; i >= 0; i--)
+      if(g_mh_nm[i] == nm)
+         return i;
+   return -1;
+  }
+
+void MirAdd(const string nm, const long tf)
+  {
+   int k = ArraySize(g_mh_nm);
+   ArrayResize(g_mh_nm, k + 1);
+   ArrayResize(g_mh_tf, k + 1);
+   g_mh_nm[k] = nm;
+   g_mh_tf[k] = tf;
+  }
+
+void MirRemove(const int i)
+  {
+   int n = ArraySize(g_mh_nm);
+   for(int k = i; k < n - 1; k++)
+     {
+      g_mh_nm[k] = g_mh_nm[k + 1];
+      g_mh_tf[k] = g_mh_tf[k + 1];
+     }
+   ArrayResize(g_mh_nm, n - 1);
+   ArrayResize(g_mh_tf, n - 1);
+  }
+
+// the file: one line per hidden object ("chart <tab> timeframes before <tab> name"); the other charts' lines are kept
+bool MirLine(const string ln, long &chart, long &tf, string &nm)
+  {
+   int a = StringFind(ln, "\t");
+   int b = a < 0 ? -1 : StringFind(ln, "\t", a + 1);
+   if(b < 0)
+      return false;
+   chart = StringToInteger(StringSubstr(ln, 0, a));
+   tf = StringToInteger(StringSubstr(ln, a + 1, b - a - 1));
+   nm = StringSubstr(ln, b + 1);
+   return nm != "";
+  }
+
+void MirWrite()
+  {
+   string keep[];
+   int nk = 0;
+   long me = ChartID();
+   int h = FileOpen(MirFile(), FILE_READ | FILE_TXT | FILE_UNICODE);
+   if(h != INVALID_HANDLE)
+     {
+      while(!FileIsEnding(h))
+        {
+         string ln = FileReadString(h);
+         long c, tf;
+         string nm;
+         if(MirLine(ln, c, tf, nm) && c != me)
+           {
+            ArrayResize(keep, nk + 1);
+            keep[nk++] = ln;
+           }
+        }
+      FileClose(h);
+     }
+   MirSave(keep, nk);
+  }
+
+// the other charts' lines `keep`, then this chart's list
+void MirSave(const string &keep[], const int nk)
+  {
+   long me = ChartID();
+   int h = INVALID_HANDLE;
+   int n = ArraySize(g_mh_nm);
+   if(nk == 0 && n == 0)
+     {
+      FileDelete(MirFile());
+      return;
+     }
+   h = FileOpen(MirFile(), FILE_WRITE | FILE_TXT | FILE_UNICODE);
+   if(h == INVALID_HANDLE)
+      return;
+   for(int i = 0; i < nk; i++)
+      FileWriteString(h, keep[i] + "\r\n");
+   for(int i = 0; i < n; i++)
+      FileWriteString(h, IntegerToString(me) + "\t" + IntegerToString(g_mh_tf[i]) + "\t" + g_mh_nm[i] + "\r\n");
+   FileClose(h);
+  }
+
+bool ChartLive(const long id)
+  {
+   for(long c = ChartFirst(); c >= 0; c = ChartNext(c))
+      if(c == id)
+         return true;
+   return false;
+  }
+
+// start: this chart's list back (inverted before a timeframe change); objects left hidden by a chart that is gone
+// (MetaTrader stopped while it was inverted) shown again
+void MirLoad(const bool mine)
+  {
+   ArrayResize(g_mh_nm, 0);
+   ArrayResize(g_mh_tf, 0);
+   int h = FileOpen(MirFile(), FILE_READ | FILE_TXT | FILE_UNICODE);
+   if(h == INVALID_HANDLE)
+      return;
+   long me = ChartID();
+   int back = 0, nk = 0;
+   string keep[];
+   while(!FileIsEnding(h))
+     {
+      long c, tf;
+      string nm, ln = FileReadString(h);
+      if(!MirLine(ln, c, tf, nm))
+         continue;
+      bool here = ObjectFind(0, nm) >= 0 && ObjectGetInteger(0, nm, OBJPROP_TIMEFRAMES) == OBJ_NO_PERIODS;
+      if(c == me && mine)
+        {
+         if(ObjectFind(0, nm) >= 0)
+            MirAdd(nm, tf);
+        }
+      else if((c == me || !ChartLive(c)) && here)
+        {
+         ObjectSetInteger(0, nm, OBJPROP_TIMEFRAMES, tf);
+         back++;
+        }
+      else if(c != me)
+        {
+         ArrayResize(keep, nk + 1);                         // another chart's (alive, or gone and not here)
+         keep[nk++] = ln;
+        }
+     }
+   FileClose(h);
+   MirSave(keep, nk);
+   if(back > 0)
+      Print("Slot Draw: ", back, " object(s) of other programs were left hidden by an inverted chart; shown again");
+  }
+
+// while inverted: every other program's price object shown on this timeframe is hidden and kept in the list
+void MirHide()
+  {
+   bool ch = false;
+   for(int i = ArraySize(g_mh_nm) - 1; i >= 0; i--)
+      if(ObjectFind(0, g_mh_nm[i]) < 0)
+        {
+         MirRemove(i);                                      // its program removed it
+         ch = true;
+        }
+   int n = ObjectsTotal(0, 0, -1);
+   for(int i = 0; i < n; i++)
+     {
+      string nm = ObjectName(0, i, 0, -1);
+      if(StringFind(nm, SD) == 0)
+         continue;
+      if(!MirType((ENUM_OBJECT)ObjectGetInteger(0, nm, OBJPROP_TYPE)))
+         continue;
+      long v = ObjectGetInteger(0, nm, OBJPROP_TIMEFRAMES);
+      if(v == OBJ_NO_PERIODS || !TfShows(v))
+         continue;                                          // hidden already, or not on this timeframe anyway
+      int k = MirIndex(nm);
+      if(k >= 0)
+         g_mh_tf[k] = v;                                    // its program showed it again
+      else
+         MirAdd(nm, v);
+      ObjectSetInteger(0, nm, OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
+      ch = true;
+     }
+   if(ch)
+     {
+      MirWrite();
+      ChartRedraw();
+      g_need_d = true;
+     }
+  }
+
+// the inverted chart ends (or Slot Draw stops): every object back as it was
+void MirShow()
+  {
+   if(ArraySize(g_mh_nm) == 0)
+      return;
+   for(int i = 0; i < ArraySize(g_mh_nm); i++)
+      if(ObjectFind(0, g_mh_nm[i]) >= 0 && ObjectGetInteger(0, g_mh_nm[i], OBJPROP_TIMEFRAMES) == OBJ_NO_PERIODS)
+         ObjectSetInteger(0, g_mh_nm[i], OBJPROP_TIMEFRAMES, g_mh_tf[i]);
+   ArrayResize(g_mh_nm, 0);
+   ArrayResize(g_mh_tf, 0);
+   MirWrite();
+   ChartRedraw();
+  }
+
+int MirStyle(const long st) { return st == STYLE_DASH || st == STYLE_DASHDOT ? 1 : (st == STYLE_DOT || st == STYLE_DASHDOTDOT ? 2 : 0); }
+
+int MirAnchor(const long an)
+  {
+   int ax = (an == ANCHOR_LEFT_UPPER || an == ANCHOR_LEFT || an == ANCHOR_LEFT_LOWER) ? AX_L :
+            ((an == ANCHOR_RIGHT_UPPER || an == ANCHOR_RIGHT || an == ANCHOR_RIGHT_LOWER) ? AX_R : AX_C);
+   int ay = (an == ANCHOR_LEFT_UPPER || an == ANCHOR_UPPER || an == ANCHOR_RIGHT_UPPER) ? AY_T :
+            ((an == ANCHOR_LEFT_LOWER || an == ANCHOR_LOWER || an == ANCHOR_RIGHT_LOWER) ? AY_B : AY_M);
+   return ax | ay;
+  }
+
+// a line from (x1, y1) to (x2, y2), on to the chart's edges when it is a ray
+void MirRay(CSurf &s, const int x1, const int y1, const int x2, const int y2, const bool rl, const bool rr, const color c, const int w,
+            const int st)
+  {
+   double ax = x1, ay = y1, bx = x2, by = y2;
+   if(x2 < x1)
+     {
+      ax = x2; ay = y2; bx = x1; by = y1;                   // a: the left end, b: the right end
+     }
+   if(bx != ax)
+     {
+      double k = (by - ay) / (bx - ax);
+      if(rr)
+        {
+         by = by + k * (PlotW() + 10 - bx);
+         bx = PlotW() + 10;
+        }
+      if(rl)
+        {
+         ay = ay + k * (-10 - ax);
+         ax = -10;
+        }
+     }
+   s.Ln(ax, ay, bx, by, c, w, st);
+  }
+
+// other programs' objects upside down (their real place is kept: only Slot Draw's picture is upside down)
+void MirDraw()
+  {
+   datetime last = iTime(_Symbol, _Period, 0);
+   for(int i = 0; i < ArraySize(g_mh_nm); i++)
+     {
+      string nm = g_mh_nm[i];
+      if(ObjectFind(0, nm) < 0 || !TfShows(g_mh_tf[i]))
+         continue;
+      ENUM_OBJECT ty = (ENUM_OBJECT)ObjectGetInteger(0, nm, OBJPROP_TYPE);
+      color c = (color)ObjectGetInteger(0, nm, OBJPROP_COLOR);
+      if(c == clrNONE)
+         continue;
+      int w = (int)MathMax(1, MathMin(5, ObjectGetInteger(0, nm, OBJPROP_WIDTH)));
+      int st = MirStyle(ObjectGetInteger(0, nm, OBJPROP_STYLE));
+      double p1 = ObjectGetDouble(0, nm, OBJPROP_PRICE, 0), p2 = ObjectGetDouble(0, nm, OBJPROP_PRICE, 1);
+      datetime t1 = (datetime)ObjectGetInteger(0, nm, OBJPROP_TIME, 0), t2 = (datetime)ObjectGetInteger(0, nm, OBJPROP_TIME, 1);
+      int x1, y1, x2, y2;
+      if(ty == OBJ_HLINE)
+        {
+         if(XY(last, p1, x1, y1))
+            g_front.Ln(0, y1, PlotW() - 1, y1, c, w, st);
+         continue;
+        }
+      if(!XY(t1, p1, x1, y1))
+         continue;
+      if(ty == OBJ_TREND || ty == OBJ_ARROWED_LINE || ty == OBJ_TRENDBYANGLE)
+        {
+         if(XY(t2, p2, x2, y2))
+            MirRay(g_front, x1, y1, x2, y2, ObjectGetInteger(0, nm, OBJPROP_RAY_LEFT) != 0, ObjectGetInteger(0, nm, OBJPROP_RAY_RIGHT) != 0, c, w, st);
+        }
+      else if(ty == OBJ_RECTANGLE)
+        {
+         if(!XY(t2, p2, x2, y2))
+            continue;
+         int l = MathMin(x1, x2), r = MathMax(x1, x2), t = MathMin(y1, y2), b = MathMax(y1, y2);
+         if(ObjectGetInteger(0, nm, OBJPROP_FILL) != 0)
+           {
+            if(ObjectGetInteger(0, nm, OBJPROP_BACK) != 0)
+               g_back.Box(l, t, r, b, c, 1.0);
+            else
+               g_front.Box(l, t, r, b, c, 0.6);
+           }
+         else
+           {
+            g_front.Ln(l, t, r, t, c, w, st);
+            g_front.Ln(r, t, r, b, c, w, st);
+            g_front.Ln(r, b, l, b, c, w, st);
+            g_front.Ln(l, b, l, t, c, w, st);
+           }
+        }
+      else if(ty == OBJ_TRIANGLE)
+        {
+         int x3, y3;
+         if(!XY(t2, p2, x2, y2) || !XY((datetime)ObjectGetInteger(0, nm, OBJPROP_TIME, 2), ObjectGetDouble(0, nm, OBJPROP_PRICE, 2), x3, y3))
+            continue;
+         if(ObjectGetInteger(0, nm, OBJPROP_FILL) != 0)
+           {
+            double xs[3], ys[3];
+            xs[0] = x1; xs[1] = x2; xs[2] = x3; ys[0] = y1; ys[1] = y2; ys[2] = y3;
+            g_back.Poly(xs, ys, 3, c, 1.0);
+           }
+         else
+           {
+            g_front.Ln(x1, y1, x2, y2, c, w, st);
+            g_front.Ln(x2, y2, x3, y3, c, w, st);
+            g_front.Ln(x3, y3, x1, y1, c, w, st);
+           }
+        }
+      else if(ty == OBJ_TEXT)
+        {
+         int fs = (int)ObjectGetInteger(0, nm, OBJPROP_FONTSIZE);
+         Tx(g_front, x1, y1, ObjectGetString(0, nm, OBJPROP_TEXT), c, fs > 0 ? fs : 9, false, MirAnchor(ObjectGetInteger(0, nm, OBJPROP_ANCHOR)), false);
+        }
+      else if(ty == OBJ_ARROW_RIGHT_PRICE || ty == OBJ_ARROW_LEFT_PRICE)
+        {
+         string tx = DoubleToString(p1, _Digits);
+         int tw = TW(tx, 8, false, false) + 10;
+         int xa = ty == OBJ_ARROW_RIGHT_PRICE ? x1 : x1 - tw;
+         g_front.Box(xa, y1 - 8, xa + tw, y1 + 8, c, 1.0);
+         Tx(g_front, xa + 5, y1, tx, Lum(c) > 150 ? C'15,20,30' : clrWhite, 8, false, AX_L | AY_M, false);
+        }
+      else
+         g_front.Disc(x1, y1, 2.5 + w, c);                 // an arrow or a deal mark: a dot at its place
+     }
+  }
+
+// the trade levels upside down (MetaTrader's are hidden while inverted): this symbol's positions and pending orders.
+// Display only: nothing here can move or change an order.
+void InvTradeLine(const double p, const color c, const string tag)
+  {
+   datetime last = iTime(_Symbol, _Period, 0);
+   int x, y;
+   if(p <= 0 || !XY(last, p, x, y) || y < 0 || y >= g_h)
+      return;
+   g_front.Ln(0, y, PlotW() - 1, y, c, 1, 1, 0.95);
+   int tw = TW(tag, 8, false, false) + 12;
+   g_front.Box(4, y - 8, 4 + tw, y + 8, c, 0.95);
+   Tx(g_front, 10, y, tag, Lum(c) > 150 ? C'15,20,30' : clrWhite, 8, false, AX_L | AY_M, false);
+  }
+
+void InvTrades()
+  {
+   if(g_ivo[10] == 0)
+      return;                                               // trade levels were off on this chart
+   color up = C'8,153,129', dn = C'242,54,69', cs = (color)ChartGetInteger(0, CHART_COLOR_STOP_LEVEL);
+   if(cs == clrNONE)
+      cs = dn;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      if(PositionGetSymbol(i) != _Symbol)
+         continue;
+      bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      string tk = "#" + IntegerToString(PositionGetInteger(POSITION_TICKET));
+      InvTradeLine(PositionGetDouble(POSITION_PRICE_OPEN), buy ? up : dn, tk + (buy ? " buy " : " sell ") + DoubleToString(PositionGetDouble(POSITION_VOLUME), 2));
+      InvTradeLine(PositionGetDouble(POSITION_SL), cs, tk + " sl");
+      InvTradeLine(PositionGetDouble(POSITION_TP), cs, tk + " tp");
+     }
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol)
+         continue;
+      long ty = OrderGetInteger(ORDER_TYPE);
+      if(ty < ORDER_TYPE_BUY_LIMIT || ty > ORDER_TYPE_SELL_STOP_LIMIT)
+         continue;
+      bool buy = ty == ORDER_TYPE_BUY_LIMIT || ty == ORDER_TYPE_BUY_STOP || ty == ORDER_TYPE_BUY_STOP_LIMIT;
+      string kind = ty == ORDER_TYPE_BUY_LIMIT ? "buy limit" : (ty == ORDER_TYPE_SELL_LIMIT ? "sell limit" : (ty == ORDER_TYPE_BUY_STOP ? "buy stop" :
+                    (ty == ORDER_TYPE_SELL_STOP ? "sell stop" : (buy ? "buy stop limit" : "sell stop limit"))));
+      string t = "#" + IntegerToString((long)tk);
+      InvTradeLine(OrderGetDouble(ORDER_PRICE_OPEN), buy ? up : dn, t + " " + kind + " " + DoubleToString(OrderGetDouble(ORDER_VOLUME_CURRENT), 2));
+      InvTradeLine(OrderGetDouble(ORDER_SL), cs, t + " sl");
+      InvTradeLine(OrderGetDouble(ORDER_TP), cs, t + " tp");
+     }
   }
 
 // ---------------- auto (1.40): levels, session boxes, the session panel, fair value gaps
@@ -5696,10 +7419,16 @@ void SpBuild()
    if(GetTickCount() - g_news_at > 60000 || g_news_at == 0)
       NewsBuild();
    SesAvg();
+   if(GetTickCount() - g_hol_at > 600000 || g_hol_at == 0)
+      HolBuild();                                         // 1.80: holidays (every 10 min)
+   MkLines();                                             // 1.80: the market section
    datetime now = TimeCurrent(), day0 = now - now % 86400;
    int m = (int)((now % 86400) / 60), nact = 0, nx = -1, nxd = 99999;
    string act = "";
-   SpLine(0, LangTrPlain("Server time") + " " + TimeToString(now, TIME_MINUTES), U_DIM);
+   if(g_tz == 0)
+      SpLine(0, LangTrPlain("Server time") + " " + TimeToString(TimeTradeServer(), TIME_MINUTES), U_DIM);
+   else
+      SpLine(0, TzLabel() + " " + ShowHm(TimeTradeServer()) + "  ·  " + LangTrPlain("Server time") + " " + TimeToString(TimeTradeServer(), TIME_MINUTES), U_DIM);
    for(int k = 0; k < 3; k++)
      {
       int a, b;
@@ -5725,7 +7454,7 @@ void SpBuild()
      {
       int a, b;
       SesTimes(nx, a, b);
-      SpLine(0, LangTrPlain("Next") + ": " + LangTrPlain(SesName(nx)) + " " + Hhmm(a) + "  →  " + Span(nxd * 60), U_DIM);
+      SpLine(0, LangTrPlain("Next") + ": " + LangTrPlain(SesName(nx)) + " " + SesHm(day0, a) + "  →  " + Span(nxd * 60), U_DIM);
      }
    double pdh = iHigh(_Symbol, PERIOD_D1, 1), pdl = iLow(_Symbol, PERIOD_D1, 1), sh[3], sl[3];
    bool have[3];
@@ -5739,7 +7468,7 @@ void SpBuild()
       have[k] = SesData(day0, k, o, h, l, c, ta, tb, th, tl, run);
       if(!have[k])
         {
-         SpLine(1, LangTrPlain(SesName(k)) + "  ·  " + LangTrPlain("starts") + " " + Hhmm(a), U_DIM);
+         SpLine(1, LangTrPlain(SesName(k)) + "  ·  " + LangTrPlain("starts") + " " + SesHm(day0, a), U_DIM);
          continue;
         }
       sh[k] = h;
@@ -5748,7 +7477,7 @@ void SpBuild()
       string rng = DoubleToString(R / _Point, 0) + " pts";
       if(g_ses_avg[k] > 0)
          rng += " (" + DoubleToString(R / g_ses_avg[k] * 100, 0) + "% " + LangTrPlain("of normal") + ")";
-      SpLine(1, LangTrPlain(SesName(k)) + " " + Hhmm(a) + "–" + Hhmm(b) + (run ? "  ·  " + LangTrPlain("live") : "") + "  ·  " + rng, SES_C[k]);
+      SpLine(1, LangTrPlain(SesName(k)) + " " + SesHm(day0, a) + "–" + SesHm(day0, b) + (run ? "  ·  " + LangTrPlain("live") : "") + "  ·  " + rng, SES_C[k]);
       string liq = "";
       if(pdh > 0 && h > pdh) liq += ", took PDH";
       if(pdl > 0 && l < pdl) liq += ", took PDL";
@@ -5769,7 +7498,7 @@ void SpBuild()
       for(int i = 0; i < ArraySize(g_nwT) && shown < 4; i++)
          if(g_nwT[i] > ns)
            {
-            SpLine(2, TimeToString(g_nwT[i], TIME_MINUTES) + "  " + (g_nwI[i] == 2 ? "●●●" : "●●") + "  " + g_nwN[i] + "  →  " + Span(g_nwT[i] - ns),
+            SpLine(2, ShowHm(g_nwT[i]) + "  " + (g_nwI[i] == 2 ? "●●●" : "●●") + "  " + g_nwN[i] + "  →  " + Span(g_nwT[i] - ns),
                    g_nwI[i] == 2 ? C'242,54,69' : C'255,152,0');
             shown++;
            }
@@ -5777,7 +7506,7 @@ void SpBuild()
       for(int i = ArraySize(g_nwT) - 1; i >= 0 && past < 4; i--)
          if(g_nwT[i] <= ns && g_nwT[i] >= day0)
            {
-            SpLine(2, TimeToString(g_nwT[i], TIME_MINUTES) + "  " + (g_nwI[i] == 2 ? "●●●" : "●●") + "  " + g_nwN[i] +
+            SpLine(2, ShowHm(g_nwT[i]) + "  " + (g_nwI[i] == 2 ? "●●●" : "●●") + "  " + g_nwN[i] +
                    (g_nwA[i] != "" ? "  ·  " + g_nwA[i] + (g_nwF[i] != "" ? " (f " + g_nwF[i] + ")" : "") : ""), U_DIM);
             past++;
            }
@@ -5804,7 +7533,7 @@ void NewsAlerts()
       int n = ArraySize(g_nw_said);
       ArrayResize(g_nw_said, n + 1);
       g_nw_said[n] = g_nwId[i];
-      Notify("News", "News in 15 min", "high-impact news soon", TimeToString(g_nwT[i], TIME_MINUTES), g_nwN[i]);
+      Notify("News", "News in 15 min", "high-impact news soon", ShowHm(g_nwT[i]), g_nwN[i]);
      }
   }
 
@@ -5814,6 +7543,7 @@ void AutoBuild()
    LevelsBuild();
    SesBoxBuild();
    FvgBuild();
+   XlBuild();                                            // 1.80
    SpBuild();
    Need();
   }
@@ -5866,6 +7596,16 @@ void AutoDraw()
                g_front.Ln(xb, yb, xe, yb, c, 1, 2, 0.45);
               }
            }
+        }
+   if(ps <= 3600)                                          // 1.80: the exchanges' opens and closes (H1 and below)
+      for(int i = 0; i < ArraySize(g_xlT); i++)
+        {
+         int xx, yy;
+         if(!XY(g_xlT[i], ChartGetDouble(0, CHART_PRICE_MAX, 0), xx, yy) || xx < 0 || xx > PlotW())
+            continue;
+         color c = XC_C[g_xlE[i]];
+         g_back.Ln(xx, 0, xx, g_h - 1, c, 1, 1, g_xlO[i] ? 0.6 : 0.35);
+         Tx(g_front, xx + 3, g_h - 10, XC_NM[g_xlE[i]] + (g_xlO[i] ? " open " : " close ") + ShowHm(g_xlT[i]), c, 8, false, AX_L | AY_M);
         }
    for(int i = 0; i < ArraySize(g_lvP); i++)
      {
@@ -5946,13 +7686,9 @@ void SvpBuild()
 // ---------------- buttons
 void ToolOn(const int t)
   {
-   if(g_inv && t != 0)
-     {
-      Toast("Drawing is off on the inverted chart (Shift+I to go back)");
-      return;
-     }
    int was = g_tool;
    Cancel();
+   g_tpend = -1;
    g_tool = t == was ? 0 : t;
    g_fly = -1;
    if(g_tool != 0)
@@ -5975,6 +7711,14 @@ void ToolOn(const int t)
 bool ApplyId(CDraw *x, const string id)
   {
    if(StringFind(id, "CLR") == 0) { x.clr = g_pal[(int)StringToInteger(StringSubstr(id, 3))]; return true; }
+   if(StringFind(id, "TXC") == 0) { x.tclr = g_pal[(int)StringToInteger(StringSubstr(id, 3))]; return true; }
+   if(StringFind(id, "LBH") == 0) { x.lh = (int)StringToInteger(StringSubstr(id, 3)); return true; }
+   if(StringFind(id, "LBV") == 0) { x.lv = (int)StringToInteger(StringSubstr(id, 3)); return true; }
+   if(StringFind(id, "LBF") == 0) { x.lfs = (int)StringToInteger(StringSubstr(id, 3)); return true; }
+   if(id == "LBB") { x.lb = !x.lb; return true; }
+   if(id == "LBP") { x.lpx = !x.lpx; return true; }
+   if(id == "LBA") { x.tclr = clrNONE; return true; }
+   if(id == "LBR") { x.lrot = x.lrot == 1 ? 0 : 1; return true; }
    if(StringFind(id, "DCL") == 0) { x.dclr = g_pal[(int)StringToInteger(StringSubstr(id, 3))]; return true; }
    if(StringFind(id, "FIL") == 0) { x.fill = g_pal[(int)StringToInteger(StringSubstr(id, 3))]; if(x.op == 0) x.op = 20; return true; }
    if(StringFind(id, "W") == 0 && StringLen(id) == 2) { x.width = (int)StringToInteger(StringSubstr(id, 1)); return true; }
@@ -6054,8 +7798,6 @@ bool DropRulers()
 
 void DeleteSel()
   {
-   if(g_inv)
-      return;
    if(SelCount() == 0)
       return;
    Snap();
@@ -6101,6 +7843,21 @@ void Ui(const string id)
       Toast(g_svp ? "Session volume profile on" : "Session volume profile off");
       return;
      }
+   if(StringFind(id, "FLYP") == 0)                         // a tool with one of its templates
+     {
+      int k = (int)StringToInteger(StringSubstr(id, 4));
+      if(k < 0 || k >= ArraySize(g_tpT))
+         return;
+      g_fly = -1;
+      if(g_tool != g_tpT[k])
+         ToolOn(g_tpT[k]);
+      if(g_tool == g_tpT[k])
+        {
+         g_tpend = k;
+         Toast(TypeName(g_tool) + " · " + TplName(k));
+        }
+      return;
+     }
    if(StringFind(id, "FLYT") == 0)
      {
       int t = (int)StringToInteger(StringSubstr(id, 4));
@@ -6109,8 +7866,28 @@ void Ui(const string id)
          ToolOn(t);
       return;
      }
-   if(id == "FLYBG" || id == "CARD" || id == "CHEAD")
+   if(id == "QBGRIP")                                       // 1.70: a double click puts the quick bar back above the drawing
+     {
+      if(g_qbx >= 0 && GetTickCount() - g_qb_click < 450)
+        {
+         g_qbx = -1;
+         g_qby = -1;
+         GlobalVariableSet("SD_QBX", -1);
+         GlobalVariableSet("SD_QBY", -1);
+         g_qb_click = 0;
+         Toast("Quick bar back above the drawing");
+        }
+      else
+         g_qb_click = GetTickCount();
       return;
+     }
+   if(id == "FLYBG" || id == "CARD" || id == "CHEAD" || id == "QBBG")
+      return;
+   if(id == "MNBG")
+     {
+      g_mkeep = true;
+      return;
+     }
    // toolbar
    if(id == "GRIP")
      {
@@ -6131,10 +7908,11 @@ void Ui(const string id)
    if(id == "GEAR") { g_panel = g_panel == 2 ? 0 : 2; FieldsReset(); return; }
    if(id == "LIST") { g_panel = g_panel == 3 ? 0 : 3; FieldsReset(); return; }
    if(id == "MKT") { g_panel = g_panel == 5 ? 0 : 5; FieldsReset(); return; }
-   if(id == "MT0" || id == "MT1" || id == "MT2") { g_mtab = (int)StringToInteger(StringSubstr(id, 2)); FieldsReset(); return; }
-   if(StringFind(id, "LV_") == 0 || StringFind(id, "SB_") == 0 || StringFind(id, "SP_") == 0 || StringFind(id, "FV_") == 0) { AutoClick(id); return; }
+   if(id == "MT0" || id == "MT1" || id == "MT2" || id == "MT3") { g_mtab = (int)StringToInteger(StringSubstr(id, 2)); FieldsReset(); return; }
+   if(StringFind(id, "LV_") == 0 || StringFind(id, "SB_") == 0 || StringFind(id, "SP_") == 0 || StringFind(id, "FV_") == 0 ||
+      id == "TZP" || id == "TZN" || StringFind(id, "MX_") == 0 || StringFind(id, "MK_") == 0) { AutoClick(id); return; }
    if(id == "PNH") { g_sp_fold = !g_sp_fold; SetSave(); return; }
-   if(StringFind(id, "PNS") == 0) { int k = (int)StringToInteger(StringSubstr(id, 3)); if(k >= 0 && k < 3) g_sp_sec[k] = !g_sp_sec[k]; SetSave(); return; }
+   if(StringFind(id, "PNS") == 0) { int k = (int)StringToInteger(StringSubstr(id, 3)); if(k >= 0 && k < 4) g_sp_sec[k] = !g_sp_sec[k]; SetSave(); return; }
    if(id == "PNC") { g_sp_on = false; SetSave(); Toast("Session panel hidden (Auto card)"); return; }
    if(id == "PNBG")
       return;
@@ -6159,6 +7937,7 @@ void Ui(const string id)
    if(StringFind(id, "ACC") == 0) { g_acc = (int)StringToInteger(StringSubstr(id, 3)); GlobalVariableSet("SD_ACC", g_acc); return; }
    if(StringFind(id, "LNG") == 0) { g_lang = (int)StringToInteger(StringSubstr(id, 3)); GlobalVariableSet("SD_LANG", g_lang); FieldsReset(); return; }
    if(id == "HALO") { g_halo = !g_halo; GlobalVariableSet("SD_HALO", g_halo ? 1 : 0); return; }
+   if(id == "CDN") { g_cd = !g_cd; GlobalVariableSet("SD_CD", g_cd ? 1 : 0); CdRun(); return; }   // 1.71
    if(id == "WZ0" || id == "WZ1") { g_wheelzoom = id == "WZ1"; GlobalVariableSet("SD_WZ", g_wheelzoom ? 1 : 0); return; }
    if(StringFind(id, "RSP") == 0)
      {
@@ -6314,8 +8093,74 @@ void Ui(const string id)
    if(!HasSel())
       return;
    CDraw *d = g_d[g_sel];
-   // colour picker
-   if(id == "CLRX" || id == "FILX" || id == "DCLX") { PickOpen(StringSubstr(id, 0, 3)); return; }
+   // 1.60: the quick bar and its menus
+   if(id == "TMENU" || id == "TMENU2" || id == "QBTPL") { MenuOpen("TPL", id); return; }
+   if(id == "QBCLR") { MenuOpen("QCLR", id); return; }
+   if(id == "QBFIL") { MenuOpen("QFIL", id); return; }
+   if(id == "QBTXC") { MenuOpen("QTXC", id); return; }
+   if(id == "QBW") { MenuOpen("QW", id); return; }
+   if(id == "QBST") { MenuOpen("QST", id); return; }
+   if(id == "QBALR" || id == "QBSET")
+     {
+      if(id == "QBSET" && CardOn())
+         CardClose();                                       // 1.70: the gear opens and closes the card
+      else
+         CardOpen();
+      if(id == "QBALR")
+         g_ctab = 1;
+      g_pick = "";
+      FieldsReset();
+      return;
+     }
+   if(id == "QBLCK") { Ui("LOCK"); return; }
+   if(id == "QBDEL") { Ui("DEL"); return; }
+   if(id == "MNSAVE") { g_tsave = !g_tsave; g_mkeep = true; FieldsReset(); return; }
+   if(id == "MNUP" || id == "MNDN") { g_mscroll += id == "MNUP" ? -1 : 1; g_mkeep = true; return; }
+   if(id == "MNEXP") { TplExport(); return; }
+   if(id == "MNIMP") { TplImport(); g_mkeep = true; return; }
+   if(StringFind(id, "MNX") == 0)
+     {
+      TplDel((int)StringToInteger(StringSubstr(id, 3)));
+      SetSave();
+      Toast("Template deleted");
+      g_mkeep = true;
+      return;
+     }
+   if(StringFind(id, "MNT") == 0)
+     {
+      TplUse((int)StringToInteger(StringSubstr(id, 3)));
+      Toast("Template applied");
+      return;
+     }
+   if(id == "MNDEF")
+     {
+      Snap();
+      for(int i = 0; i < DCount(); i++)
+         if(IsTarget(i) && g_d[i].type == d.type)
+           {
+            CDraw *f = Factory(d.type);
+            DStyleApply(g_d[i], DStyle(f));
+            delete f;
+           }
+      if(SelCount() == 1)
+         Remember(d);
+      FieldsReset();
+      Changed();
+      Toast("Style reset");
+      return;
+     }
+   // colour picker (from a quick bar menu: on the card)
+   if(id == "CLRX" || id == "FILX" || id == "DCLX" || id == "TXCX")
+     {
+      if(!CardOn() || g_panel != 0)
+         CardOpen();
+      if(id == "TXCX")
+         g_ctab = 1;
+      else if(id != "DCLX")
+         g_ctab = 0;
+      PickOpen(StringSubstr(id, 0, 3));
+      return;
+     }
    if(StringFind(id, "RC") == 0)
      {
       int i = (int)StringToInteger(StringSubstr(id, 2));
@@ -6333,33 +8178,6 @@ void Ui(const string id)
       return;
      }
    if(id == "MCOPY") { CopySel(); return; }
-   // templates
-   if(id == "TSAVE")
-     {
-      if(TplCount(d.type) >= 8)
-        {
-         Toast("Up to 8 templates per tool");
-         return;
-        }
-      TplAdd(d.type, DStyle(d));
-      SetSave();
-      Toast("Style saved as template");
-      return;
-     }
-   if(StringFind(id, "TPX") == 0) { TplDel((int)StringToInteger(StringSubstr(id, 3))); SetSave(); Toast("Template deleted"); return; }
-   if(StringFind(id, "TPL") == 0)
-     {
-      int k = (int)StringToInteger(StringSubstr(id, 3));
-      if(k < 0 || k >= ArraySize(g_tpS))
-         return;
-      Snap();
-      DStyleApply(d, g_tpS[k]);
-      FieldsReset();
-      Remember(d);
-      Changed();
-      Toast("Template applied");
-      return;
-     }
    if(id == "TRESET")
      {
       Snap();
@@ -6420,11 +8238,6 @@ void Ui(const string id)
 
 void Undo()
   {
-   if(g_inv)
-     {
-      Toast("Drawing is off on the inverted chart (Shift+I to go back)");
-      return;
-     }
    Cancel();
    if(UndoStep())
      {
@@ -6664,6 +8477,10 @@ int OnInit()
    g_lang = GV("SD_LANG", 0) == 1 ? 1 : 0;
    g_nav = GV("SD_FREE2", 1) != 0;                         // free move: the wheel zooms, a drag moves the chart
    g_halo = GV("SD_HALO", 0) != 0;
+   g_cd = GV("SD_CD", 1) != 0;                            // 1.71: the candle countdown, on by default
+   GlobalVariableDel("SD_CARDOFF");                        // 1.70: the card is closed by default (the gear opens it)
+   g_qbx = (int)GV("SD_QBX", -1);
+   g_qby = (int)GV("SD_QBY", -1);
    g_wheelzoom = GV("SD_WZ", 1) != 0;
    g_rspace = MathMax(10, MathMin(50, (int)GV("SD_RSP", 20)));
    string mk = "SD_V131_" + IntegerToString(ChartID());
@@ -6678,9 +8495,13 @@ int OnInit()
      {
       g_inv = true;                                         // inverted before a timeframe or symbol change
       InvApply();
+      MirLoad(true);                                        // 1.70: the objects it hid, with their settings before
      }
    else
+     {
       InvRescue();
+      MirLoad(false);                                       // 1.70: objects left hidden by a chart that is gone
+     }
    g_spx = (int)GV("SD_SPX", -1);
    g_spy = (int)GV("SD_SPY", -1);
    HistLoad();
@@ -6697,7 +8518,7 @@ int OnInit()
    g_shot_at = GetTickCount() + 1500;
    EventSetMillisecondTimer(200);
    IndicatorSetString(INDICATOR_SHORTNAME, "Slot Draw");
-   PrintFormat("Slot Draw 1.50 on %s: free move %s, wheel %s, halo %s", _Symbol, g_nav ? "on" : "off", g_wheelzoom ? "zoom" : "scroll",
+   PrintFormat("Slot Draw 1.80 on %s: free move %s, wheel %s, halo %s", _Symbol, g_nav ? "on" : "off", g_wheelzoom ? "zoom" : "scroll",
                g_halo ? "on" : "off");
    return INIT_SUCCEEDED;
   }
@@ -6709,6 +8530,7 @@ void OnDeinit(const int reason)
    // anything else (removed, recompiled, chart closed) puts the chart back and forgets it
    if(g_inv && reason != REASON_CHARTCHANGE)
      {
+      MirShow();                                            // 1.70: other programs' objects as they were
       InvRestore();
       if(reason != REASON_CLOSE)
          InvForget();
@@ -6730,6 +8552,7 @@ void OnDeinit(const int reason)
    g_back.Destroy();
    g_front.Destroy();
    g_ui.Destroy();
+   g_cdc.Destroy();
    ObjectsDeleteAll(0, SD);
    ChartSetInteger(0, CHART_MOUSE_SCROLL, true);           // the chart moves with the mouse again
    // mouse events stay on: other programs on this chart may use them
@@ -6750,6 +8573,7 @@ int OnCalculate(const int rates_total, const int prev_calculated, const datetime
 
 void OnTimer()
   {
+   CdRun();                                              // 1.71: the candle countdown
    AlertsRun();
    datetime last = iTime(_Symbol, _Period, 0);
    // a volume profile or anchored VWAP that reaches the last bar follows it (every 5 s); one still loading tries again
@@ -6773,6 +8597,7 @@ void OnTimer()
      {
       AutoBuild();                                          // levels, sessions, gaps, the panel: every 5 s
       NewsAlerts();
+      MkAlerts();                                           // 1.80: before the market closes / an exchange opens
      }
    if(g_panel == 1 && g_atab == 1 && GetTickCount() - g_hist_at > 3000)
      {
@@ -6869,6 +8694,13 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    if(id == CHARTEVENT_MOUSE_WHEEL)
      {
       int mx = (int)(short)lparam, my = (int)(short)(lparam >> 16), keys = (int)(lparam >> 32);
+      if(g_menu == "TPL" && InMenu(mx, my))                 // the wheel over the templates menu scrolls it
+        {
+         g_mscroll += dparam > 0 ? -1 : 1;
+         g_need_u = true;
+         Render();
+         return;
+        }
       if(!g_nav || mx < 0 || my < 0 || mx > g_w || my > g_h || ForeignAt(mx, my) || ZIndex(mx, my) >= 0)
          return;
       int dir = dparam > 0 ? 1 : -1;
@@ -6931,6 +8763,14 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       if(!HasSel())
          return;
       CDraw *d = g_d[g_sel];
+      if(sparam == SD + "ED_TPN")                             // templates menu: save under this name
+        {
+         if(g_tsave && TplSaveAs(d, v))
+            MenuClose();
+         Need();
+         Render();
+         return;
+        }
       if(sparam == SD + "ED_CPY")
         {
          CopyToSymbol(v);
@@ -6979,7 +8819,9 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       bool shift = TerminalInfoInteger(TERMINAL_KEYSTATE_SHIFT) < 0;
       if(k == 27)                                           // Esc: stop drawing / close a list or card / let go of the selection
         {
-         if(g_new != NULL || g_tool != 0)
+         if(g_menu != "")
+            MenuClose();
+         else if(g_new != NULL || g_tool != 0)
             Cancel();
          else if(g_fly >= 0)
             g_fly = -1;
@@ -6993,13 +8835,15 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
             g_panel = 0;
             FieldsReset();
            }
-         else if(g_inv)
-            InvSet(false);
+         else if(CardOn())
+            CardClose();                                    // 1.70: the card, then the selection, then the inverted chart
          else if(DropRulers())
            {
            }
          else if(SelCount() > 0)
             SelectOnly(-1);
+         else if(g_inv)
+            InvSet(false);
          Need();
         }
       else if(k == 46)                                       // Delete: every selected drawing
@@ -7010,7 +8854,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          CopySel();
       else if(ctrl && k == 'V')
          Paste();
-      else if(ctrl && k == 'A' && !g_inv)
+      else if(ctrl && k == 'A')
         {
          g_sel = -1;
          for(int i = 0; i < DCount(); i++)
@@ -7029,6 +8873,8 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          ResetChart();
       else if(shift && !ctrl && k == 'I')
          InvSet(!g_inv);
+      else if(shift && !ctrl && k >= '1' && k <= '9')
+         TplHot(k - '1');
       else if(shift && !ctrl && HotTool(k) > 0)
          ToolOn(HotTool(k));
       if(g_need_d || g_need_u)

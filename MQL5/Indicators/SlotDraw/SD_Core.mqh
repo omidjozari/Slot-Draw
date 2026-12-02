@@ -3,6 +3,7 @@
 //| Pure data and maths: no orders, no chart objects.                 |
 //| 1.10: one look string (DStyle) for drawings, defaults, templates. |
 //| 1.20: Fibonacci, channel, long / short, anchored VWAP, timeframes.  |
+//| 1.60: label place, text colour / size / bold, price, along a line.  |
 //+------------------------------------------------------------------+
 
 #define T_TREND 1
@@ -72,6 +73,13 @@ public:
    bool     pin;             // a ruler kept on the chart (an unpinned one goes with the next click)
    bool     tin;             // touch alert: the price is near now (not saved)
    int      bnd;             // anchored VWAP: 0 no bands, 1 one, 2 one and two standard deviations
+   // 1.60: the label of a line or a box
+   int      lh, lv;          // place: 0 left, 1 centre, 2 right; 0 above (top), 1 on the line (middle), 2 below (bottom); -1 the tool's own
+   color    tclr;            // text colour (clrNONE: the line's colour)
+   int      lfs;             // text size
+   bool     lb;              // bold
+   bool     lpx;             // the price (a vertical line: the time) after the text
+   int      lrot;            // along a slanted line: 1 yes, 0 no, -1 the tool's own
    // anchored VWAP, computed
    bool     avok;
    datetime avt[];
@@ -94,6 +102,7 @@ public:
       mid = false; glp = GANN_DEF; glt = GANN_DEF; gcol = true; glab = true; gmask = 0; poc = true; vav = true; dclr = C'255,152,0';
       tfm = TF_ALL; hid = false; ms = false; bnd = 0; avok = false; avlast = 0; avat = 0; pin = false; tin = false;
       vpok = false; vpa = 0; vpb = 0; vpn = 0; vplo = 0; vphi = 0; vppoc = -1; vpvl = -1; vpvh = -1; vpat = 0;
+      lh = -1; lv = 0; tclr = clrNONE; lfs = 10; lb = true; lpx = false; lrot = -1;
      }
    int               N() const { return ArraySize(t); }
    void              Add(const datetime tt, const double pp)
@@ -178,7 +187,9 @@ string DStyle(CDraw *d)
           "|va=" + IntegerToString(d.va) + "|mid=" + (d.mid ? "1" : "0") + "|glp=" + Clean(d.glp) + "|glt=" + Clean(d.glt) +
           "|gc=" + (d.gcol ? "1" : "0") + "|gl=" + (d.glab ? "1" : "0") + "|gm=" + IntegerToString(d.gmask) +
           "|poc=" + (d.poc ? "1" : "0") + "|vav=" + (d.vav ? "1" : "0") + "|dc=" + IntegerToString((int)d.dclr) +
-          "|tf=" + IntegerToString(d.tfm) + "|bnd=" + IntegerToString(d.bnd);
+          "|tf=" + IntegerToString(d.tfm) + "|bnd=" + IntegerToString(d.bnd) +
+          "|lh=" + IntegerToString(d.lh) + "|lv=" + IntegerToString(d.lv) + "|tc=" + IntegerToString((int)d.tclr) +
+          "|lfs=" + IntegerToString(d.lfs) + "|lb=" + (d.lb ? "1" : "0") + "|lpx=" + (d.lpx ? "1" : "0") + "|lr=" + IntegerToString(d.lrot);
   }
 
 string DLine(CDraw *d)
@@ -216,6 +227,13 @@ void DKey(CDraw *d, const string k, const string v, const bool style_only)
    else if(k == "dc") d.dclr = (color)StringToInteger(v);
    else if(k == "tf") d.tfm = (int)StringToInteger(v);
    else if(k == "bnd") d.bnd = (int)StringToInteger(v);
+   else if(k == "lh") d.lh = (int)StringToInteger(v);
+   else if(k == "lv") d.lv = (int)StringToInteger(v);
+   else if(k == "tc") d.tclr = (color)StringToInteger(v);
+   else if(k == "lfs") d.lfs = (int)StringToInteger(v);
+   else if(k == "lb") d.lb = v == "1";
+   else if(k == "lpx") d.lpx = v == "1";
+   else if(k == "lr") d.lrot = (int)StringToInteger(v);
    else if(style_only) return;
    else if(k == "hid") d.hid = v == "1";
    else if(k == "pin") d.pin = v == "1";
@@ -253,6 +271,11 @@ void DFix(CDraw *d)
    if(StringLen(d.glt) == 0) d.glt = GANN_DEF;
    if((d.tfm & TF_ALL) == 0) d.tfm = TF_ALL;
    d.bnd = MathMax(0, MathMin(2, d.bnd));
+   bool slant = d.type == T_TREND || d.type == T_CHAN;
+   if(d.lh < 0 || d.lh > 2) d.lh = slant ? 1 : (d.type == T_VLINE ? 2 : 0);   // where 1.50 put the label
+   d.lv = MathMax(0, MathMin(2, d.lv));
+   d.lfs = MathMax(7, MathMin(32, d.lfs));
+   if(d.lrot < 0 || d.lrot > 1) d.lrot = slant ? 1 : 0;
   }
 
 void DKeys(CDraw *d, const string ln, const bool style_only)

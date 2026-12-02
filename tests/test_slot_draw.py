@@ -142,7 +142,7 @@ def test_moving_goes_by_candles_and_box_handles():
     assert "IdxTime(g_sb[o + i] - db)" in drag and "pr - g_p0raw" in drag and "(long)t - (long)g_t0" not in drag
     assert "int nh = d.type == T_BOX ? 6 : 4;" in main and "else if(g_dh == 4) d.t[0] = t;" in main
     assert "CHART_BEGIN" not in main                                                       # relative moves only
-    assert "double glow = !g_halo ? 0.0" in main and "g_front.m_crisp = !g_halo;" in main
+    assert "double glow = !g_halo ? 0.0" in main and "g_front.m_crisp = false;" in main     # 1.60: always smooth
     assert "bool              m_crisp;" in _src("SD_Gfx.mqh")
 
 
@@ -171,7 +171,7 @@ def test_auto_levels_sessions_gaps():
         assert w not in main
 
 
-def test_inverted_chart_is_view_only_and_restored():
+def test_inverted_chart_draws_and_is_restored():
     main = _src("SlotDraw.mq5")
     for w in ('"INV"', "k == 'I'", "void InvChart()", "void InvScale()", "void InvBadge()", "InvRescue();"):
         assert w in main, w
@@ -181,15 +181,128 @@ def test_inverted_chart_is_view_only_and_restored():
         assert p in main[main.index("ENUM_CHART_PROPERTY_INTEGER IV_P"):main.index("long    g_ivo")], p
     deinit = main[main.index("void OnDeinit("):main.index("int OnCalculate(")]
     assert "InvRestore();" in deinit and "REASON_CHARTCHANGE" in deinit
-    # view only: no drawing, editing, pasting or undo while inverted
+    # 1.70: drawing, editing, pasting and undo work on the inverted chart too
     for fn in ("void ToolOn(", "void Paste()", "void DeleteSel()", "void Undo()"):
         body = main[main.index(fn):]
-        assert "if(g_inv" in body[:body.index("\n  }")], fn
+        assert "if(g_inv" not in body[:body.index("\n  }")], fn
     press = main[main.index("void Press("):main.index("void Drag(")]
-    assert press.index("if(g_inv)") < press.index("StartMove(")
+    assert "if(g_inv)" not in press
+    # other programs' objects: hidden and drawn upside down; put back on exit, on Shift+I and after a crash
+    assert "MirShow();" in deinit and deinit.index("MirShow();") < deinit.index("InvRestore();")
+    inv = main[main.index("void InvSet(const bool on)"):]
+    assert "MirShow();" in inv[:inv.index("\n  }\n")]
+    init = main[main.index("int OnInit("):main.index("void OnDeinit(")]
+    assert "MirLoad(true);" in init and "MirLoad(false);" in init
+    # only their visibility is changed: never their prices, times, colours or texts, never deleted
+    mir = main[main.index("bool MirType("):]
+    mir = mir[:mir.index("// ---------------- auto (1.40)")]
+    for w in ("ObjectSetDouble(", "ObjectSetString(", "ObjectMove(", "ObjectDelete(", "ObjectCreate("):
+        assert w not in mir, w
+    sets = re.findall(r"ObjectSetInteger\(0, [^,]+, (\w+)", mir)
+    assert sets and set(sets) == {"OBJPROP_TIMEFRAMES"}, sets
+    assert "void MirDraw()" in mir and "void InvTrades()" in mir
     # other programs' objects are found where MetaTrader draws them, not mirrored
     foreign = main[main.index("bool ForeignAt("):main.index("void Need()")]
     assert "XY(" not in foreign.replace("XYRaw(", "")
+
+
+def test_170_movable_quick_bar_and_card_closed_by_default():
+    main = _src("SlotDraw.mq5")
+    assert re.search(r'#property version   "1\.[7-9]\d"', main)
+    # the quick bar has a grip: drag moves it (kept for every drawing and the next start), double click puts it back
+    for w in ('"QBGRIP"', "g_mode = 9;", 'GlobalVariableSet("SD_QBX", g_qbx);', 'GlobalVariableSet("SD_QBX", -1);'):
+        assert w in main, w
+    ui = main[main.index("void Ui(const string id)"):]
+    grip = ui[ui.index('if(id == "QBGRIP")'):]
+    assert "g_qb_click" in grip[:grip.index("return;")]
+    # the card is closed by default: only the gear (and the text tool, the colour picker) open it
+    assert "g_cardoff" not in main
+    for w in ("bool CardOn()", "void CardOpen()", "void CardClose()", 'GlobalVariableDel("SD_CARDOFF");'):
+        assert w in main, w
+    card = main[main.index("void Card()"):]
+    assert "!CardOn()" in card[:card.index("\n  }\n")]
+    draw = main[main.index("void RenderDraw()"):main.index("void RenderUi()")]
+    assert draw.index("InvChart();") < draw.index("MirDraw();") < draw.index("InvTrades();")
+    assert "OrderSend" not in main and "CTrade" not in main
+
+
+def test_labels_templates_quick_bar_and_smooth_text():
+    main, core, gfx = _src("SlotDraw.mq5"), _src("SD_Core.mqh"), _src("SD_Gfx.mqh")
+    # smooth: the halo switch is only the glow
+    assert "g_front.m_crisp = false;" in main and "m_crisp = !g_halo" not in main
+    assert "int               WriteRot(" in gfx and "m_gam[" in gfx
+    # labels: place, text colour, size, bold, price (on / off), along the line; kept with the look
+    for k in ("|lh=", "|lv=", "|tc=", "|lfs=", "|lb=", "|lpx=", "|lr="):
+        assert k in core, k
+    for w in ("void LineLabel(", "void VLabel(", "void BoxLabel(", '"LBH"', '"LBV"', '"LBF"', '"LBP"', '"LBR"', '"TXC"'):
+        assert w in main, w
+    # templates by name: up to 50 a tool, A to Z, menu, export / import, tool lists, Shift+1..9
+    for w in ("#define TPL_MAX 50", "int TplList(", "bool TplSaveAs(", "void TplExport()", "void TplImport()",
+              '"MNSAVE"', '"MNDEF"', '"MNT"', '"MNX"', 'ED_TPN', '"FLYP"', "TplHot(k - '1')", "|nm=Template "):
+        assert w in main, w
+    assert "Up to 8 templates per tool" not in main                       # the old limit and chips are gone
+    # the quick bar over the selected drawing; the card can be hidden from it
+    for w in ("void QuickBar()", '"QBTPL"', '"QBCLR"', '"QBW"', '"QBST"', '"QBLCK"', '"QBDEL"', '"QBSET"', "SD_CARDOFF"):
+        assert w in main, w
+    ui = main[main.index("void RenderUi()"):main.index("void Render()")]
+    assert ui.index("Card();") < ui.index("QuickBar();") < ui.index("Menu();") < ui.index("FieldSweep();")
+    assert "OrderSend" not in main and "CTrade" not in main
+
+
+def test_171_candle_countdown():
+    main = _src("SlotDraw.mq5")
+    assert re.search(r'#property version   "1\.(7[1-9]|[89]\d)"', main)
+    for w in ("datetime CdClose()", "bool CdOpen(", "string CdText(", "void CdRun(", '"CDN"', 'GV("SD_CD", 1)',
+              '"Candle countdown"', "PERIOD_MN1"):
+        assert w in main, w
+    run = main[main.index("void CdRun("):]
+    run = run[:run.index("\n  }\n")]
+    # server time keeps running between ticks; hidden outside the trading sessions
+    assert "TimeTradeServer()" in run and "TimeCurrent()" not in run and "CdOpen(now)" in run
+    assert "MkCache(now);" in main[main.index("bool CdOpen("):main.index("string CdText(")]      # 1.80: the merged trading hours
+    # its own small layer, made after the drawings and before the toolbar (the toolbar covers it)
+    lay = main[main.index("bool Layers()"):main.index("// ---------------- selection")]
+    assert lay.index("g_front.CreateBitmapLabel") < lay.index("g_cdc.CreateBitmapLabel") < lay.index("g_ui.CreateBitmapLabel")
+    # follows the chart in the same frame, and the clock from the timer; removed with the indicator
+    assert "CdRun(false);" in main[main.index("void Render()"):main.index("void Changed()")]
+    timer = main[main.index("void OnTimer()"):]
+    assert "CdRun();" in timer[:timer.index("\n  }\n")]
+    deinit = main[main.index("void OnDeinit("):main.index("int OnCalculate(")]
+    assert "g_cdc.Destroy();" in deinit
+    assert "OrderSend" not in main and "CTrade" not in main
+
+
+def test_180_market_hours_in_the_users_time_zone():
+    main = _src("SlotDraw.mq5")
+    assert '#property version   "1.80"' in main
+    # time zones: server, this computer, fixed ones with their daylight saving (US, Europe, Australia)
+    for w in ("#define TZ_N 16", '"Tehran"', "TZ_B[TZ_N]", "TZ_R[TZ_N]", "bool DstOn(", "int SunDay(", "long SrvOff()",
+              "datetime ShowT(", "string TzLabel()", "TimeGMTOffset()", '"TZP"', '"TZN"'):
+        assert w in main, w
+    # the symbol's trading hours from the broker, merged; the exchanges' official hours; holidays from the calendar
+    mk = main[main.index("void MkCache("):main.index("datetime XcSrv(")]
+    assert "SymbolInfoSessionTrade(" in mk
+    for w in ('string  XC_NM[4] = {"Sydney", "Tokyo", "London", "New York"};', "void XcList(", "bool XcNow(", "void HolBuild()",
+              "CALENDAR_TYPE_HOLIDAY", "void MkLines()", "void XlBuild()", "void MkAlerts()"):
+        assert w in main, w
+    # every time in the session panel goes through the chosen zone (news, session times, the clock)
+    sp = main[main.index("void SpBuild()"):main.index("void NewsAlerts()")]
+    assert "MkLines();" in sp and "HolBuild();" in sp and "TimeToString(g_nwT" not in sp
+    assert "Hhmm(a)" not in sp and "SesHm(day0, a)" in sp
+    body = main[main.index("int SpBody("):main.index("void SessionPanel()")]
+    assert 'int ord[4] = {3, 0, 1, 2};' in body                       # market hours first
+    # the Auto card's fourth tab; settings kept in settings.txt
+    assert 'string tn[4] = {"Levels", "Sessions", "Gaps", "Market"};' in main
+    assert 'StringFormat("mkt:' in main and 'StringFind(ln, "mkt:") == 0' in main
+    # alerts: before close one chart per symbol, before an exchange opens one chart in all
+    al = main[main.index("void MkAlerts()"):]
+    al = al[:al.index("\n  }\n")]
+    assert "AlertOwner()" in al and "GlobalVariableSetOnCondition(" in al and al.count("Notify(") == 2
+    assert "MkAlerts();" in main[main.index("void OnTimer()"):]
+    # the countdown shows the time until the market opens when it is closed
+    run = main[main.index("void CdRun("):]
+    assert '"Market closed"' in run[:run.index("\n  }\n")]
+    assert "OrderSend" not in main and "CTrade" not in main
 
 
 if __name__ == "__main__":
