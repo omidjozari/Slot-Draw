@@ -171,6 +171,27 @@ def test_auto_levels_sessions_gaps():
         assert w not in main
 
 
+def test_inverted_chart_is_view_only_and_restored():
+    main = _src("SlotDraw.mq5")
+    for w in ('"INV"', "k == 'I'", "void InvChart()", "void InvScale()", "void InvBadge()", "InvRescue();"):
+        assert w in main, w
+    # every chart setting it hides is kept first and put back
+    for p in ("CHART_COLOR_CANDLE_BULL", "CHART_COLOR_CANDLE_BEAR", "CHART_SHOW_PRICE_SCALE", "CHART_SHOW_GRID",
+              "CHART_SHOW_BID_LINE", "CHART_SHOW_TRADE_LEVELS"):
+        assert p in main[main.index("ENUM_CHART_PROPERTY_INTEGER IV_P"):main.index("long    g_ivo")], p
+    deinit = main[main.index("void OnDeinit("):main.index("int OnCalculate(")]
+    assert "InvRestore();" in deinit and "REASON_CHARTCHANGE" in deinit
+    # view only: no drawing, editing, pasting or undo while inverted
+    for fn in ("void ToolOn(", "void Paste()", "void DeleteSel()", "void Undo()"):
+        body = main[main.index(fn):]
+        assert "if(g_inv" in body[:body.index("\n  }")], fn
+    press = main[main.index("void Press("):main.index("void Drag(")]
+    assert press.index("if(g_inv)") < press.index("StartMove(")
+    # other programs' objects are found where MetaTrader draws them, not mirrored
+    foreign = main[main.index("bool ForeignAt("):main.index("void Need()")]
+    assert "XY(" not in foreign.replace("XYRaw(", "")
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

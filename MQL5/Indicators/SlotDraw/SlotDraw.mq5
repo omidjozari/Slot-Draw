@@ -45,10 +45,13 @@
 //|      levels (previous day / week, opens, session highs and lows), |
 //|      session boxes and a session panel (now, today's sessions,    |
 //|      news from the MetaTrader calendar); fair value gaps.         |
+//| 1.50 inverted chart (Shift+I): the price scale upside down, its   |
+//|      own candles and price scale, view only; the chart's own      |
+//|      settings come back when it ends.                             |
 //+------------------------------------------------------------------+
 #property copyright "Copyright 2026, OmidBibak (MIT licence)"
 #property link      "https://github.com/omidjozari/Slot-Draw"
-#property version   "1.40"
+#property version   "1.50"
 #property description "Slot Draw: TradingView-style drawing tools, Fibonacci, position tool, VWAP, session profile, templates and alerts. No trading code."
 #property indicator_chart_window
 #property indicator_buffers 0
@@ -75,7 +78,7 @@ input string  InpNewYork  = "16:30-21:00";   // Session profile: New York (serve
 
 #define SD "SD_"
 #define PW 320                            // card width
-#define NIT 15                            // toolbar buttons that can be moved
+#define NIT 16                            // toolbar buttons that can be moved
 #define NGR 5                             // tool groups
 #define TPAD 5                            // toolbar: padding, grip, gap after the fold button, gap between buttons
 #define TGRIP 14
@@ -175,7 +178,7 @@ string  g_look_sig = "";
 int     g_atr = INVALID_HANDLE, g_atr_tf = -1;
 
 // ---------------- toolbar, tool groups and card
-string  IT_ALL[NIT] = {"T0", "GLINE", "GFIB", "GSHAPE", "GPOS", "GVOL", "MKT", "MAG", "ALR", "LIST", "UNDO", "EYE", "TRASH", "RESET", "GEAR"};
+string  IT_ALL[NIT] = {"T0", "GLINE", "GFIB", "GSHAPE", "GPOS", "GVOL", "MKT", "MAG", "ALR", "LIST", "UNDO", "EYE", "TRASH", "RESET", "INV", "GEAR"};
 
 // chart navigation (1.30)
 bool    g_nav = true;                     // free chart move: Slot Draw drags and zooms the chart (off: MetaTrader moves it)
@@ -186,6 +189,16 @@ bool    g_said_wheel = false, g_said_nav = false;
 bool    g_wheelzoom = true;               // the wheel zooms (else it scrolls)
 int     g_rspace = 20;                    // empty space after the last candle, % of the chart
 bool    g_pan = false, g_pan_v = false;   // dragging the chart; up / down too (manual price scale)
+// inverted chart (1.50): Slot Draw hides MetaTrader's candles, price scale, grid and price lines and draws them upside down.
+// View only: no drawing, moving or deleting while it is on. The chart's own settings are kept in SD_I_<chart>_<k>.
+bool    g_inv = false;
+int     g_psw = 0;                        // width of Slot Draw's own price scale (inverted chart), else 0
+int     g_fo_lines = 0;                   // other programs' price objects on the chart (they are not inverted)
+double  g_iva = 0, g_ivb = 0;             // inverted chart: y = g_iva + g_ivb * price
+ENUM_CHART_PROPERTY_INTEGER IV_P[12] = {CHART_COLOR_CHART_UP, CHART_COLOR_CHART_DOWN, CHART_COLOR_CANDLE_BULL, CHART_COLOR_CANDLE_BEAR,
+                                        CHART_COLOR_CHART_LINE, CHART_SHOW_PRICE_SCALE, CHART_SHOW_GRID, CHART_SHOW_BID_LINE,
+                                        CHART_SHOW_ASK_LINE, CHART_SHOW_LAST_LINE, CHART_SHOW_TRADE_LEVELS, CHART_FOREGROUND};
+long    g_ivo[12];                        // their values before (read back from the global variables)
 int     g_panx = 0, g_pany = 0;
 long    g_pan_f0 = 0, g_pan_last = 0;
 double  g_pan_max = 0, g_pan_min = 0;
@@ -765,6 +778,15 @@ void Icon(CSurf &s, const string id, const double cx, const double cy, const col
       IFill(s, cx, cy, k, ar, c, a);
       s.Disc(cx, cy, 1.6 * k, c, a);
      }
+   else if(id == "INV")
+     {
+      IL(s, cx, cy, k, -7, 0, 7, 0, c, 1.4, a * 0.55);
+      double up[] = {-5.8, -1.8, -0.6, -1.8, -3.2, -6.8};
+      IFill(s, cx, cy, k, up, c, a);
+      IL(s, cx, cy, k, 0.6, 1.8, 5.8, 1.8, c, 1.6, a);
+      IL(s, cx, cy, k, 5.8, 1.8, 3.2, 6.8, c, 1.6, a);
+      IL(s, cx, cy, k, 3.2, 6.8, 0.6, 1.8, c, 1.6, a);
+     }
    else if(id == "NOW")
      {
       IL(s, cx, cy, k, -5.5, -5, -0.5, 0, c, 1.8, a);
@@ -780,7 +802,13 @@ void Icon(CSurf &s, const string id, const double cx, const double cy, const col
   }
 
 // ---------------- canvas helpers (a time right of the last bar is placed by the bar width)
-bool XY(const datetime t, const double p, int &x, int &y)
+int ChartH() { return g_h > 0 ? g_h : (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0); }
+
+// width of the chart without Slot Draw's own price scale (inverted chart)
+int PlotW() { return g_w - g_psw; }
+
+// where MetaTrader puts a time and price (other programs' objects are there, inverted chart or not)
+bool XYRaw(const datetime t, const double p, int &x, int &y)
   {
    datetime last = iTime(_Symbol, _Period, 0);
    if(last <= 0 || t <= last)
@@ -792,9 +820,19 @@ bool XY(const datetime t, const double p, int &x, int &y)
    return true;
   }
 
-bool TP(const int x, const int y, datetime &t, double &p)
+// where Slot Draw draws a time and price: upside down on the inverted chart
+bool XY(const datetime t, const double p, int &x, int &y)
   {
-   int sub = 0;
+   if(!XYRaw(t, p, x, y))
+      return false;
+   if(g_inv)
+      y = ChartH() - 1 - y;
+   return true;
+  }
+
+bool TP(const int x, const int y0, datetime &t, double &p)
+  {
+   int sub = 0, y = g_inv ? ChartH() - 1 - y0 : y0;
    bool ok = ChartXYToTimePrice(0, x, y, sub, t, p);
    if(ok && sub != 0)
       return false;
@@ -877,6 +915,7 @@ void FoAdd(const int k, const double p1, const datetime t1, const double p2, con
 void FoScan()
   {
    FoN = 0;
+   g_fo_lines = 0;
    g_fo_at = GetTickCount();
    int n = ObjectsTotal(0, 0, -1);
    for(int i = 0; i < n; i++)
@@ -908,6 +947,8 @@ void FoScan()
             FoAdd(4, 0, 0, 0, 0, x + in, y + in, w - 2 * in, h - 2 * in);
          continue;
         }
+      if(ty != OBJ_LABEL && ty != OBJ_VLINE && ty != OBJ_EVENT && ty != OBJ_CHART)
+         g_fo_lines++;                                      // at its real price: not upside down on the inverted chart
       if(ObjectGetInteger(0, nm, OBJPROP_SELECTABLE) == 0)
          continue;                                          // a line nobody can drag is no trouble
       double p1 = ObjectGetDouble(0, nm, OBJPROP_PRICE, 0), p2 = ObjectGetDouble(0, nm, OBJPROP_PRICE, 1);
@@ -937,15 +978,15 @@ bool ForeignAt(const int mx, const int my)
         }
       else if(k == 0)
         {
-         if(XY(last, FoP1[i], x1, y1) && MathAbs(my - y1) <= 6)
+         if(XYRaw(last, FoP1[i], x1, y1) && MathAbs(my - y1) <= 6)
             return true;
         }
       else if(k == 1)
         {
-         if(XY(FoT1[i], 0, x1, y1) && MathAbs(mx - x1) <= 6)
+         if(XYRaw(FoT1[i], 0, x1, y1) && MathAbs(mx - x1) <= 6)
             return true;
         }
-      else if(XY(FoT1[i], FoP1[i], x1, y1) && XY(FoT2[i], FoP2[i], x2, y2))
+      else if(XYRaw(FoT1[i], FoP1[i], x1, y1) && XYRaw(FoT2[i], FoP2[i], x2, y2))
         {
          if(k == 2 && SegDist(mx, my, x1, y1, x2, y2) <= 6)
             return true;
@@ -1181,9 +1222,9 @@ void Tag(CSurf &s, const int x, const int y, const string txt, const color bg, c
 // a price tag at the right edge, or left of the toolbar where the toolbar covers it
 int TagX(const int y)
   {
-   if(g_vert && g_tx + g_tw / 2 > g_w / 2 && y >= g_ty - 12 && y <= g_ty + g_th + 12)
+   if(g_vert && g_tx + g_tw / 2 > PlotW() / 2 && y >= g_ty - 12 && y <= g_ty + g_th + 12)
       return g_tx - 6;
-   return g_w - 4;
+   return PlotW() - 4;
   }
 
 string LvStr(const double v)
@@ -2064,9 +2105,9 @@ void TbLayout()
    int thick = g_bs + 2 * TPAD, len = TbLen();
    g_tw = g_vert ? thick : len;
    g_th = g_vert ? len : thick;
-   int x = g_tbr ? g_w - g_tbx - g_tw : g_tbx;
+   int x = g_tbr ? PlotW() - g_tbx - g_tw : g_tbx;
    int y = g_tbb ? g_h - g_tby - g_th : g_tby;
-   g_tx = MathMax(2, MathMin(g_w - g_tw - 2, x));
+   g_tx = MathMax(2, MathMin(PlotW() - g_tw - 2, x));
    g_ty = MathMax(2, MathMin(g_h - g_th - 2, y));
    TbN = 0;
    int px = g_tx + TPAD, py = g_ty + TPAD;
@@ -2124,10 +2165,10 @@ void MoveItem(const string id, const int at)
 // keep the toolbar where it was put, measured from the nearest edges (so it stays there when the chart is resized)
 void TbSetPos(int x, int y)
   {
-   x = MathMax(2, MathMin(g_w - g_tw - 2, x));
+   x = MathMax(2, MathMin(PlotW() - g_tw - 2, x));
    y = MathMax(2, MathMin(g_h - g_th - 2, y));
-   g_tbr = x + g_tw / 2 > g_w / 2;
-   g_tbx = g_tbr ? g_w - x - g_tw : x;
+   g_tbr = x + g_tw / 2 > PlotW() / 2;
+   g_tbx = g_tbr ? PlotW() - x - g_tw : x;
    g_tbb = y + g_th / 2 > g_h / 2;
    g_tby = g_tbb ? g_h - y - g_th : y;
   }
@@ -2199,6 +2240,7 @@ string ItemTip(const string id)
    if(id == "MKT") return "Auto: levels, session boxes and panel, fair value gaps";
    if(id == "UNDO") return "Undo (Ctrl+Z)";
    if(id == "RESET") return "Reset chart: last candle, auto price scale, normal zoom (Shift+Q)";
+   if(id == "INV") return "Invert chart: the price scale upside down, to check your bias (Shift+I)";
    if(id == "EYE") return "Hide / show drawings";
    if(id == "TRASH") return "Delete all drawings (click twice)";
    if(id == "GEAR") return "Toolbar settings";
@@ -2217,6 +2259,7 @@ bool ItemOn(const string id)
    if(id == "LIST") return g_panel == 3;
    if(id == "MKT") return g_panel == 5;
    if(id == "EYE") return g_hidden;
+   if(id == "INV") return g_inv;
    if(id == "TRASH") return GetTickCount() - g_trash_at < 3000;
    return false;
   }
@@ -3323,7 +3366,7 @@ int TbSetBody(const int x0, const int y0)
    y += 22;
    y += Note(x, y, r, "Shift + T trend · H horizontal · V vertical · P path · C channel · F Fibonacci · E Fib extension · G Gann · " +
              "R rectangle · X text · B brush · L long · S short · U volume profile · W VWAP · Y ray · M ruler", U_TXT, true);
-   y += Note(x, y, r, "Ctrl+C copy · Ctrl+V paste · Ctrl+A select all · Ctrl+Z undo · Delete · Esc · Shift+Q reset chart", U_TXT, true);
+   y += Note(x, y, r, "Ctrl+C copy · Ctrl+V paste · Ctrl+A select all · Ctrl+Z undo · Delete · Esc · Shift+Q reset chart · Shift+I invert", U_TXT, true);
    return y + 10;
   }
 
@@ -3674,6 +3717,8 @@ void RenderDraw()
    g_back.Erase(0);
    g_front.Erase(0);
    g_front.m_crisp = !g_halo;                               // crisp lines and text unless the halo is on
+   if(g_inv)
+      InvChart();
    if(!g_hidden)
      {
       AutoDraw();
@@ -3692,6 +3737,8 @@ void RenderDraw()
       g_front.RRect(x, y, w, h, 4, U_ON, 0.10);
       g_front.RLine(x, y, w, h, 4, U_ON, 0.9, 0.9, 1.2);
      }
+   if(g_inv)
+      InvScale();
    g_back.Update(false);
    g_front.Update(false);
    g_need_d = false;
@@ -3701,6 +3748,7 @@ void RenderUi()
   {
    g_ui.Erase(0);
    ZN = 0;
+   InvBadge();
    Toolbar();
    NavButtons();
    SessionPanel();
@@ -3721,6 +3769,12 @@ void Render()
    if(!Layers())
       return;
    Look();
+   int psw = g_inv ? InvScaleW() : 0;
+   if(psw != g_psw)
+     {
+      g_psw = psw;
+      Need();
+     }
    if(g_need_u)
       TbLayout();                                       // the price tags keep clear of the toolbar
    if(g_need_d)
@@ -3876,9 +3930,13 @@ void ItemsFrom(const string s)
    for(int k = 0; k < NIT; k++)
       if(ItemIndex(IT_ALL[k]) < 0)
         {
-         int m = ArraySize(g_items);
+         int m = ArraySize(g_items), at = m;
+         if(IT_ALL[k] == "INV" && ItemIndex("RESET") >= 0)
+            at = ItemIndex("RESET") + 1;                    // a new button goes beside its neighbour
          ArrayResize(g_items, m + 1);
-         g_items[m] = IT_ALL[k];
+         for(int i = m; i > at; i--)
+            g_items[i] = g_items[i - 1];
+         g_items[at] = IT_ALL[k];
         }
   }
 
@@ -4379,6 +4437,13 @@ void Press(const int mx, const int my)
       g_mode = 0;
       return;
      }
+   if(g_inv)                                                // view only: a press moves the chart
+     {
+      DropRulers();
+      if(g_nav)
+         PanStart(mx, my);
+      return;
+     }
    datetime t;
    double p;
    if(!MouseTP(mx, my, t, p))
@@ -4733,7 +4798,7 @@ void Hover(const int mx, const int my)
    if(zi >= 0)
       zh = ZId[zi];
    int hd = -1;
-   int hv = zi >= 0 ? -1 : HitTest(mx, my, hd);
+   int hv = zi >= 0 || g_inv ? -1 : HitTest(mx, my, hd);
    if(zh != g_uihover)
      {
       g_uihover = zh;
@@ -4798,6 +4863,11 @@ int CopySel()
 
 void Paste()
   {
+   if(g_inv)
+     {
+      Toast("Drawing is off on the inverted chart (Shift+I to go back)");
+      return;
+     }
    int h = FileOpen(ClipFile(), FILE_READ | FILE_TXT | FILE_UNICODE);
    if(h == INVALID_HANDLE)
      {
@@ -4946,7 +5016,7 @@ void PanStart(const int mx, const int my)
 // drag on an empty part of the chart: left / right by candles, up / down by price (the first clear up / down move makes the scale manual)
 void PanMove(const int mx, const int my)
   {
-   int dx = mx - g_panx, dy = my - g_pany;
+   int dx = mx - g_panx, dy = g_inv ? g_pany - my : my - g_pany;
    int bw = 1 << (int)ChartGetInteger(0, CHART_SCALE);
    long bars = (long)MathRound((double)dx / bw);            // to the right = back in time
    if(bars != g_pan_last)
@@ -4997,7 +5067,7 @@ void PriceZoom(const int my, const int dir)
    if(g_h <= 0 || !ScaleFixOn())
       return;
    double mx = ChartGetDouble(0, CHART_FIXED_MAX), mn = ChartGetDouble(0, CHART_FIXED_MIN);
-   double p = mx - (mx - mn) * my / g_h, k = dir > 0 ? 0.85 : 1 / 0.85;
+   double p = mx - (mx - mn) * (g_inv ? g_h - 1 - my : my) / g_h, k = dir > 0 ? 0.85 : 1 / 0.85;
    ChartSetDouble(0, CHART_FIXED_MAX, p + (mx - p) * k);
    ChartSetDouble(0, CHART_FIXED_MIN, p - (p - mn) * k);
    ChartRedraw();
@@ -5064,7 +5134,7 @@ void NavButtons()
    bool back = f - v + 1 > 0, fixd = ChartGetInteger(0, CHART_SCALEFIX) != 0;
    if(!back && !fixd)
       return;
-   int sz = 34, x = g_w - sz - 12, y = g_h - sz - 12;
+   int sz = 34, x = PlotW() - sz - 12, y = g_h - sz - 12;
    if(x + sz > g_tx - 6 && x < g_tx + g_tw + 6 && y + sz > g_ty - 6 && y < g_ty + g_th + 6)
      {
       if(g_vert) x = g_tx - sz - 10;
@@ -5089,6 +5159,281 @@ void NavButtons()
       Tx(g_ui, x + sz / 2, y + sz / 2, "A", hov ? U_ON : U_TXT, 11, true, AX_C | AY_M, false);
       ZAdd("AUTO", x, y, sz, sz, "Auto price scale (now manual)");
      }
+  }
+
+// ---------------- inverted chart (1.50)
+string InvKey(const string k) { return "SD_I_" + IntegerToString(ChartID()) + "_" + k; }
+
+// the chart's own settings, kept once (a timeframe change keeps the inverted chart and these)
+void InvSave()
+  {
+   if(GlobalVariableCheck(InvKey("11")))
+      return;
+   for(int k = 0; k < 12; k++)
+      GlobalVariableSet(InvKey(IntegerToString(k)), (double)ChartGetInteger(0, IV_P[k]));
+  }
+
+// hide MetaTrader's candles, price scale, grid, price lines and trade levels: Slot Draw draws them upside down
+void InvApply()
+  {
+   for(int k = 0; k < 12; k++)
+      g_ivo[k] = (long)GV(InvKey(IntegerToString(k)), (double)ChartGetInteger(0, IV_P[k]));
+   for(int k = 0; k < 12; k++)
+      ChartSetInteger(0, IV_P[k], k < 5 ? (long)clrNONE : 0);
+   ChartRedraw();
+  }
+
+void InvRestore()
+  {
+   for(int k = 0; k < 12; k++)
+      if(GlobalVariableCheck(InvKey(IntegerToString(k))))
+         ChartSetInteger(0, IV_P[k], (long)GlobalVariableGet(InvKey(IntegerToString(k))));
+   ChartRedraw();
+  }
+
+void InvForget() { GlobalVariablesDeleteAll("SD_I_" + IntegerToString(ChartID()) + "_"); }
+
+// a chart left without candles and price scale (MetaTrader stopped while it was inverted, kept under another chart number)
+void InvRescue()
+  {
+   if(ChartGetInteger(0, CHART_SHOW_PRICE_SCALE) != 0)
+      return;
+   for(int k = 0; k < 4; k++)
+      if((color)ChartGetInteger(0, IV_P[k]) != clrNONE)
+         return;
+   ChartSetInteger(0, CHART_COLOR_CHART_UP, C'8,153,129');
+   ChartSetInteger(0, CHART_COLOR_CANDLE_BULL, C'8,153,129');
+   ChartSetInteger(0, CHART_COLOR_CHART_DOWN, C'242,54,69');
+   ChartSetInteger(0, CHART_COLOR_CANDLE_BEAR, C'242,54,69');
+   if((color)ChartGetInteger(0, CHART_COLOR_CHART_LINE) == clrNONE)
+      ChartSetInteger(0, CHART_COLOR_CHART_LINE, clrSilver);
+   ChartSetInteger(0, CHART_SHOW_PRICE_SCALE, true);
+   Print("Slot Draw: the candles and the price scale of this chart were hidden (an inverted chart left behind); shown again");
+  }
+
+void InvSet(const bool on)
+  {
+   if(on == g_inv)
+      return;
+   if(on)
+     {
+      Cancel();
+      SelectOnly(-1);
+      g_fly = -1;
+      if(g_panel == 0)
+         FieldsReset();
+      InvSave();
+      GlobalVariableSet(InvKey("on"), 1);
+      g_inv = true;
+      InvApply();
+      Toast("Inverted chart: view only · Shift+I or Esc to go back");
+     }
+   else
+     {
+      g_inv = false;
+      InvRestore();
+      InvForget();
+      Toast("Chart back to normal");
+     }
+   FoScan();
+   Need();
+  }
+
+color InvClr(const int k, const color d)
+  {
+   color c = (color)g_ivo[k];
+   return c == clrNONE ? d : c;
+  }
+
+// a round step for the price scale: 1, 2, 2.5 or 5 x 10^n
+double NiceStep(const double raw)
+  {
+   if(raw <= 0)
+      return 0;
+   double e = MathPow(10, MathFloor(MathLog10(raw))), f = raw / e;
+   return (f <= 1 ? 1 : (f <= 2 ? 2 : (f <= 2.5 ? 2.5 : (f <= 5 ? 5 : 10)))) * e;
+  }
+
+int InvY(const double p) { return (int)MathRound(g_iva + g_ivb * p); }
+
+// the map from price to y, the width of the own price scale
+bool InvMap()
+  {
+   double mx = ChartGetDouble(0, CHART_PRICE_MAX, 0), mn = ChartGetDouble(0, CHART_PRICE_MIN, 0);
+   datetime last = iTime(_Symbol, _Period, 0);
+   int x, ya, yb;
+   if(mx <= mn || last <= 0 || !XY(last, mx, x, ya) || !XY(last, mn, x, yb))
+      return false;
+   g_ivb = (double)(yb - ya) / (mn - mx);
+   g_iva = ya - g_ivb * mx;
+   return true;
+  }
+
+// the candles (or bars, or line) upside down; the grid behind them
+void InvChart()
+  {
+   if(!InvMap())
+      return;
+   long first = ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR), vis = ChartGetInteger(0, CHART_VISIBLE_BARS);
+   if(vis <= 0)
+      return;
+   int lo = (int)MathMax(0, first - vis), cnt = (int)(first - lo + 2);
+   MqlRates r[];
+   ArraySetAsSeries(r, true);                               // r[0] is bar lo, r[j] is bar lo + j
+   int n = CopyRates(_Symbol, _Period, lo, cnt, r);
+   if(n <= 0)
+      return;
+   int sc = (int)ChartGetInteger(0, CHART_SCALE), bw = 1 << sc, x0, y0;
+   if(!XYRaw(r[0].time, r[0].close, x0, y0))
+      return;
+   int pw = PlotW();
+   // the grid: horizontal lines at the price scale's steps
+   if(g_ivo[6] != 0)
+     {
+      double mx = ChartGetDouble(0, CHART_PRICE_MAX, 0), mn = ChartGetDouble(0, CHART_PRICE_MIN, 0);
+      double st = NiceStep((mx - mn) * 44.0 / MathMax(1, g_h));
+      color gc = (color)ChartGetInteger(0, CHART_COLOR_GRID);
+      if(st > 0)
+         for(double p = MathCeil(mn / st) * st; p <= mx; p += st)
+            g_back.Ln(0, InvY(p), pw, InvY(p), gc, 1, 2, 0.9);
+     }
+   int mode = (int)ChartGetInteger(0, CHART_MODE);
+   // upside down a rising candle falls: it takes the falling colours, so the chart reads like any other
+   color up = InvClr(0, C'8,153,129'), dn = InvClr(1, C'242,54,69'), bu = InvClr(2, up), be = InvClr(3, dn), ln = InvClr(4, clrSilver);
+   int bodyw = sc <= 1 ? 1 : (sc == 2 ? 3 : (sc == 3 ? 5 : (sc == 4 ? 11 : 23))), hb = bodyw / 2;
+   if(mode == CHART_LINE)
+     {
+      double xs[], ys[];
+      ArrayResize(xs, n);
+      ArrayResize(ys, n);
+      for(int j = 0; j < n; j++)
+        {
+         xs[n - 1 - j] = x0 - j * bw;
+         ys[n - 1 - j] = InvY(r[j].close);
+        }
+      g_front.Lns(xs, ys, n, ln, 1);
+      return;
+     }
+   for(int j = 0; j < n; j++)
+     {
+      int x = x0 - j * bw;
+      if(x < -bw || x > g_w + bw)
+         continue;
+      bool fall = r[j].close > r[j].open;                   // upside down
+      color wc = fall ? dn : up, bc = fall ? be : bu;
+      int yh = InvY(r[j].high), yl = InvY(r[j].low), yo = InvY(r[j].open), yc = InvY(r[j].close);
+      if(mode == CHART_BARS)
+        {
+         int tk = MathMax(1, bw / 2 - 1);
+         g_front.Box(x, yh, x, yl, wc, 1);
+         g_front.Box(x - tk, yo, x - 1, yo, wc, 1);
+         g_front.Box(x + 1, yc, x + tk, yc, wc, 1);
+         continue;
+        }
+      g_front.Box(x, yh, x, yl, wc, 1);
+      if(bodyw > 1)
+        {
+         int t = MathMin(yo, yc), b = MathMax(yo, yc);
+         g_front.Box(x - hb, t, x + hb, b, bc, 1);
+         if(bc != wc)
+           {
+            g_front.Box(x - hb, t, x + hb, t, wc, 1);
+            g_front.Box(x - hb, b, x + hb, b, wc, 1);
+            g_front.Box(x - hb, t, x - hb, b, wc, 1);
+            g_front.Box(x + hb, t, x + hb, b, wc, 1);
+           }
+        }
+     }
+  }
+
+int InvScaleW()
+  {
+   double mx = ChartGetDouble(0, CHART_PRICE_MAX, 0);
+   return TW(DoubleToString(MathMax(mx, 0), _Digits), 8, false, false) + 18;
+  }
+
+// a price line across the chart and its tag on the own price scale
+void InvPriceLine(const double p, const color c)
+  {
+   if(p <= 0)
+      return;
+   int y = InvY(p), x0 = PlotW();
+   if(y < 0 || y >= g_h)
+      return;
+   g_front.Box(0, y, x0 - 1, y, c, 0.9);
+   g_front.Box(x0, y - 8, g_w - 1, y + 8, c, 1);
+   Tx(g_front, x0 + 5, y, DoubleToString(p, _Digits), Lum(c) > 150 ? C'15,20,30' : clrWhite, 8, false, AX_L | AY_M, false);
+  }
+
+// Slot Draw's own price scale: the prices upside down, at the right edge like MetaTrader's
+void InvScale()
+  {
+   int x0 = PlotW();
+   color bg = (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND), fg = (color)ChartGetInteger(0, CHART_COLOR_FOREGROUND);
+   g_front.Box(x0, 0, g_w - 1, g_h - 1, bg, 1);
+   g_front.Box(x0, 0, x0, g_h - 1, fg, 0.5);
+   double mx = ChartGetDouble(0, CHART_PRICE_MAX, 0), mn = ChartGetDouble(0, CHART_PRICE_MIN, 0);
+   double st = NiceStep((mx - mn) * 44.0 / MathMax(1, g_h));
+   if(st > 0)
+     {
+      int dg = (int)MathMax(0, MathMin(_Digits, MathCeil(-MathLog10(st) - 1e-9)));
+      for(double p = MathCeil(mn / st) * st; p <= mx; p += st)
+        {
+         int y = InvY(p);
+         if(y < 6 || y > g_h - 6)
+            continue;
+         g_front.Box(x0, y, x0 + 3, y, fg, 0.8);
+         Tx(g_front, x0 + 6, y, DoubleToString(p, dg), fg, 8, false, AX_L | AY_M, false);
+        }
+     }
+   if(g_ivo[8] != 0)
+      InvPriceLine(SymbolInfoDouble(_Symbol, SYMBOL_ASK), (color)ChartGetInteger(0, CHART_COLOR_ASK));
+   if(g_ivo[7] != 0)
+      InvPriceLine(SymbolInfoDouble(_Symbol, SYMBOL_BID), (color)ChartGetInteger(0, CHART_COLOR_BID));
+  }
+
+bool TradesHere()
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+      if(PositionGetSymbol(i) == _Symbol)
+         return true;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+      if(OrderGetTicket(i) > 0 && OrderGetString(ORDER_SYMBOL) == _Symbol)
+         return true;
+   return false;
+  }
+
+// "Inverted chart · view only" at the top: a click ends it; notes on what is not upside down
+void InvBadge()
+  {
+   if(!g_inv)
+      return;
+   string t = "Inverted chart · view only";
+   string notes[];
+   int nn = 0;
+   if(g_fo_lines > 0)
+     {
+      ArrayResize(notes, nn + 1);
+      notes[nn++] = "Other programs' lines are not inverted";
+     }
+   if(g_ivo[10] != 0 && TradesHere())
+     {
+      ArrayResize(notes, nn + 1);
+      notes[nn++] = "Trade levels hidden while inverted";
+     }
+   int w = TW(t, 9, true) + 44;
+   for(int i = 0; i < nn; i++)
+      w = MathMax(w, TW(notes[i], 8, false) + 28);
+   int h = 30 + nn * 17, x = MathMax(4, (PlotW() - w) / 2), y = 6;
+   bool hov = g_uihover == "INVX";
+   Glass(g_ui, x, y, w, h, 12);
+   if(hov)
+      BtnBg(g_ui, x + 2, y + 2, w - 4, h - 4, false, true, U_ON, 10);
+   Icon(g_ui, "INV", x + 17, y + 15, U_ON, 0.8);
+   Tx(g_ui, x + 32, y + 15, t, U_TXT, 9, true, AX_L | AY_M);
+   for(int i = 0; i < nn; i++)
+      Tx(g_ui, x + 14, y + 33 + i * 17, notes[i], C'255,152,0', 8, false, AX_L | AY_M);
+   ZAdd("INVX", x, y, w, h, "Back to the normal chart (Shift+I / Esc)");
   }
 
 // ---------------- auto (1.40): levels, session boxes, the session panel, fair value gaps
@@ -5601,6 +5946,11 @@ void SvpBuild()
 // ---------------- buttons
 void ToolOn(const int t)
   {
+   if(g_inv && t != 0)
+     {
+      Toast("Drawing is off on the inverted chart (Shift+I to go back)");
+      return;
+     }
    int was = g_tool;
    Cancel();
    g_tool = t == was ? 0 : t;
@@ -5704,6 +6054,8 @@ bool DropRulers()
 
 void DeleteSel()
   {
+   if(g_inv)
+      return;
    if(SelCount() == 0)
       return;
    Snap();
@@ -5789,6 +6141,7 @@ void Ui(const string id)
    if(id == "EYE") { g_hidden = !g_hidden; GlobalVariableSet("SD_HIDDEN", g_hidden); Toast(g_hidden ? "Drawings hidden (alerts still work)" : "Drawings shown"); return; }
    if(id == "UNDO") { Undo(); return; }
    if(id == "RESET") { ResetChart(); return; }
+   if(id == "INV" || id == "INVX") { InvSet(!g_inv); return; }
    if(id == "GONOW") { GoNow(); return; }
    if(id == "AUTO") { ChartSetInteger(0, CHART_SCALEFIX, false); ChartRedraw(); return; }
    if(id == "NAV")
@@ -6067,6 +6420,11 @@ void Ui(const string id)
 
 void Undo()
   {
+   if(g_inv)
+     {
+      Toast("Drawing is off on the inverted chart (Shift+I to go back)");
+      return;
+     }
    Cancel();
    if(UndoStep())
      {
@@ -6316,6 +6674,13 @@ int OnInit()
      }
    if(g_nav)
       ChartSetInteger(0, CHART_EVENT_MOUSE_WHEEL, true);
+   if(GlobalVariableCheck(InvKey("on")))
+     {
+      g_inv = true;                                         // inverted before a timeframe or symbol change
+      InvApply();
+     }
+   else
+      InvRescue();
    g_spx = (int)GV("SD_SPX", -1);
    g_spy = (int)GV("SD_SPY", -1);
    HistLoad();
@@ -6332,7 +6697,7 @@ int OnInit()
    g_shot_at = GetTickCount() + 1500;
    EventSetMillisecondTimer(200);
    IndicatorSetString(INDICATOR_SHORTNAME, "Slot Draw");
-   PrintFormat("Slot Draw 1.32 on %s: free move %s, wheel %s, halo %s", _Symbol, g_nav ? "on" : "off", g_wheelzoom ? "zoom" : "scroll",
+   PrintFormat("Slot Draw 1.50 on %s: free move %s, wheel %s, halo %s", _Symbol, g_nav ? "on" : "off", g_wheelzoom ? "zoom" : "scroll",
                g_halo ? "on" : "off");
    return INIT_SUCCEEDED;
   }
@@ -6340,6 +6705,14 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   // inverted: a timeframe or symbol change keeps it; MetaTrader closing puts the chart back and keeps it for the next start;
+   // anything else (removed, recompiled, chart closed) puts the chart back and forgets it
+   if(g_inv && reason != REASON_CHARTCHANGE)
+     {
+      InvRestore();
+      if(reason != REASON_CLOSE)
+         InvForget();
+     }
    if(g_save)
       SaveFile();
    if(g_set_save)
@@ -6370,6 +6743,8 @@ int OnCalculate(const int rates_total, const int prev_calculated, const datetime
                 const double &low[], const double &close[], const long &tick_volume[], const long &volume[], const int &spread[])
   {
    AlertsRun();
+   if(g_inv)
+      g_need_d = true;                                      // the last candle moves (drawn again by the timer)
    return rates_total;
   }
 
@@ -6618,6 +6993,8 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
             g_panel = 0;
             FieldsReset();
            }
+         else if(g_inv)
+            InvSet(false);
          else if(DropRulers())
            {
            }
@@ -6633,7 +7010,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          CopySel();
       else if(ctrl && k == 'V')
          Paste();
-      else if(ctrl && k == 'A')
+      else if(ctrl && k == 'A' && !g_inv)
         {
          g_sel = -1;
          for(int i = 0; i < DCount(); i++)
@@ -6650,6 +7027,8 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
         }
       else if(shift && !ctrl && k == 'Q')
          ResetChart();
+      else if(shift && !ctrl && k == 'I')
+         InvSet(!g_inv);
       else if(shift && !ctrl && HotTool(k) > 0)
          ToolOn(HotTool(k));
       if(g_need_d || g_need_u)

@@ -33,11 +33,11 @@ Tools come in groups like TradingView: a group button shows the tool used last, 
 | Volume | fixed range volume profile, anchored VWAP, session volume profile |
 
 Other buttons: cursor, **Auto** (levels, sessions, gaps), magnet, alerts, drawings list, undo, hide / show (eye), delete all,
-reset chart, settings (gear).
+reset chart, inverted chart, settings (gear).
 
 **Hotkeys (Shift + letter):** T trend · H horizontal · Y ray · V vertical · P path · C channel · M ruler · F Fibonacci ·
 E Fib extension · G Gann · R rectangle · X text · B brush · L long · S short · U volume profile · W VWAP.
-Ctrl+C / Ctrl+V copy and paste (any chart, any symbol) · Ctrl+A select all · Ctrl+Z undo · Delete · Esc · Shift+Q reset chart.
+Ctrl+C / Ctrl+V copy and paste (any chart, any symbol) · Ctrl+A select all · Ctrl+Z undo · Delete · Esc · Shift+Q reset chart · Shift+I inverted chart.
 
 ## Drawing
 
@@ -89,6 +89,19 @@ Ctrl+C / Ctrl+V copy and paste (any chart, any symbol) · Ctrl+A select all · C
 - **Reset chart** (button, Shift+Q): the last candle, auto price scale, a normal zoom, empty space on the right.
 - A "»" button appears when you look back in time; an "A" button when the price scale is manual.
 - MetaTrader limits: 6 horizontal zoom steps, moves by whole candles, at most half the chart empty on the right.
+
+## Inverted chart
+
+- The toolbar button next to reset chart, or **Shift+I**: the price scale upside down, highs at the bottom and lows at the top,
+  to check your own bias ("would I still buy if I saw it the other way round?").
+- Slot Draw draws the candles (or bars, or line), the grid, the bid / ask lines and its own price scale upside down.
+  A candle that falls on the inverted chart takes the falling colours, so it reads like any other chart.
+  Slot Draw's drawings and auto levels are inverted with it.
+- **View only:** no drawing, moving, deleting, pasting or undo while it is on. Moving and zooming the chart still work.
+- Back: the same button, **Shift+I**, **Esc**, or a click on the "Inverted chart" badge at the top. The chart's own settings
+  (candle colours, price scale, grid, price lines, trade levels) come back exactly; removing the indicator puts them back too.
+- **Other programs' lines** (an Expert Advisor's, for example) stay at their real prices and are not inverted; the badge says so.
+  MetaTrader's own trade levels are hidden while inverted. The chart stays inverted when you change the timeframe or symbol.
 
 ## Inputs
 
